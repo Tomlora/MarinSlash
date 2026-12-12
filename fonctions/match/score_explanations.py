@@ -11,6 +11,24 @@ def fmt(value, digits=1):
     return f"{value:,.{digits}f}".replace(",", " ").replace(".", ",")
 
 
+def score_calculation_text(player):
+    """Render the saved scale, including when a later patch changes the targets."""
+    def grade(key):
+        value = player.get(key)
+        return fmt(value, 2) if value is not None else "—"
+
+    formula = (f"70 % statistiques ({grade('statistical_score')}) + "
+               f"30 % contribution ({grade('contribution_score')}) · v{player['scoring_version']}")
+    calibration = player.get("ranked_calibration")
+    if not calibration:
+        return formula
+    targets = " · ".join(f"{fmt(raw, 2)} → {score}" for raw, score in calibration["anchors"])
+    return (f"{formula}\nBase **{fmt(calibration['base'], 2)}** → **{fmt(player['score'])}/10** en Ranked.\n"
+            f"Repères pour ton rôle, ton profil et la durée de la partie\n{targets}\n"
+            "Jusqu’à 5, la note reste identique. Entre les repères, elle progresse "
+            "linéairement jusqu’à 10. Seul l’affichage est arrondi.")
+
+
 def build_dimension_explanations(m):
     """Return JSON-safe explanations for one computed player, or no invented detail."""
     context = getattr(m, "explanation_context", None)

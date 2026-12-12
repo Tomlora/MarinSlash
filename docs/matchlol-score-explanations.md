@@ -1,5 +1,10 @@
 # Explication des cinq dimensions du score
 
+En [Ranked v5.1](matchlol-scoring-v5.md), la vue d'ensemble indique la note
+de base et sa conversion sur 10. Les repères enregistrés avec la partie
+permettent de retrouver la note finale. Les cinq dimensions expliquent les
+30 % de contribution de la base.
+
 La v4 ajoute les références de durée et les bonus réellement appliqués. Voir
 [le barème v4](matchlol-scoring-v4.md). Les anciennes explications v3 sauvegardées
 restent lisibles ; les descriptions ci-dessous couvrent le fonctionnement général.

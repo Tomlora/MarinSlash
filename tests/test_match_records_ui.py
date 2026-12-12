@@ -1112,7 +1112,7 @@ def test_fresh_recap_records_explanation_failure_without_losing_other_data(scori
     player = next(p for p in data['scores'] if p['tracked'])
     assert player['explanation_status'] == failure
     assert 'dimension_explanations' not in player
-    assert f'match=EUW1_123 compte=5 index={index} scoring=5.0 raison={failure}' in caplog.text
+    assert f'match=EUW1_123 compte=5 index={index} scoring=5.1 raison={failure}' in caplog.text
     values = '\n'.join(f.value for p in DETAILS.build_score_pages(example_match(), data['scores']) for f in p.fields)
     assert "anomalie à vérifier" in values
     assert "inclura leur explication" not in values
@@ -1144,28 +1144,39 @@ def test_v4_command_displays_current_duration_references(scoring_modules):
     import ast
     tree = ast.parse((COG_DIR / 'lol_scoring.py').read_text(encoding='utf-8'))
     function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'generate_role_baselines_embed')
-    env = {'interactions': types.SimpleNamespace(Embed=FakeEmbed), 'BREAKDOWN_BASELINES': None}
+    env = {'interactions': types.SimpleNamespace(Embed=FakeEmbed), 'BREAKDOWN_BASELINES': None,
+           'score_calculation_text': DETAILS.score_calculation_text}
     exec(compile(ast.Module(body=[function], type_ignores=[]), 'lol_scoring.py', 'exec'), env)
     match = calculate(match_fixture(scoring_modules, tracked=6, duration=1200))
     m = match.player_metrics_liste[0]
     embed = env['generate_role_baselines_embed'](match.get_performance_summary_for_player(0), {}, m, match, 0)
-    assert '20.0 min' in embed.description and 'v5' in embed.description
+    assert '20.0 min' in embed.description and 'v5.1' in embed.description
+    assert '6,75 → 7' in embed.description
     assert len(embed.fields) == 5
     assert all(len(f.value) < 1000 for f in embed.fields)
     assert '1.0` - `3.0' not in '\n'.join(f.value for f in embed.fields)
 
 
-def test_v4_snapshot_keeps_original_duration_and_bonus_points(scoring_modules):
-    match = calculate(match_fixture(scoring_modules, tracked=6, duration=1200))
+@pytest.mark.parametrize(('mode', 'version'), [('FLEX', '5.0'), ('RANKED', '5.1')])
+def test_snapshot_keeps_original_duration_scale_and_bonus_points(scoring_modules, mode, version):
+    match = match_fixture(scoring_modules, tracked=6, duration=1200)
+    match.thisQ = mode
+    calculate(match)
     scores = json.loads(json.dumps(DETAILS.snapshot(match), allow_nan=False))['scores']
     player = next(p for p in scores if p['tracked'])
-    assert player['scoring_version'] == '5.0'
+    assert player['scoring_version'] == version
     assert player['dimension_explanations']['duration_minutes'] == 20
     match.player_metrics_liste[0].game_minutes = 40
     pages = DETAILS.build_score_pages(example_match(), scores)
     text = '\n'.join(p.description + '\n' + '\n'.join(f.value for f in p.fields) for p in pages)
-    assert 'v5.0' in text and 'Durée : 20 min' in text
+    assert f'v{version}' in text and 'Durée : 20 min' in text
     assert '+0,60 point(s)' in text  # two first actions and one early solo kill
+    if mode == 'RANKED':
+        assert '6,75 → 7' in text and '8,30 → 9' in text
+        assert 'Base **' in text and '/10** en Ranked' in text
+        assert all(p['ranked_calibration'] for p in scores)
+    else:
+        assert 'en Ranked' not in text
 
 
 def test_v5_has_one_complete_page_per_dimension_and_keeps_legacy_snapshots(scoring_modules):
@@ -1183,6 +1194,7 @@ def test_v5_has_one_complete_page_per_dimension_and_keeps_legacy_snapshots(scori
         assert sum(len(f.name)+len(f.value) for f in p.fields)+len(p.description)+len(p.title)+len(p.footer) < 6000
     assert json.dumps(scores) == original
     # Persisted historical values never run through today's curves.
+    player.pop('ranked_calibration')
     player['scoring_version'] = '4.0'
     player['dimension_explanations']['scoring_version'] = '4.0'
     player['dimension_explanations']['dimensions'][0]['score'] = 1.234

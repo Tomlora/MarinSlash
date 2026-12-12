@@ -294,7 +294,7 @@ def contribution_score(m):
                 dict(label='Non évalué',score=5.,weight=1.,points=5.,neutral=True,
                      observation='Ce mode ou ce rôle inconnu ne dispose pas de barèmes adaptés.',
                      reference='Valeur neutre de compatibilité ; elle ne juge pas la performance.')])
-    m.explanation_context = dict(version=2,scoring_version='5.0',role=m.role,profile=m.profile,
+    m.explanation_context = dict(version=2,scoring_version=m.scoring_version,role=m.role,profile=m.profile,
         duration_minutes=t,references=refs,dimensions=dimensions,
         statistical_components=getattr(m,'statistical_components',[]),
         dimension_weights={key:getattr(m,'final_'+name+'_weight') for key,name in zip(weights,names)})
