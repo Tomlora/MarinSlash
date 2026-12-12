@@ -158,6 +158,32 @@ def test_theme_thresholds_and_fallback(modules):
     assert not asyncio.run(current.load_theme(m)).custom
 
 
+def test_modern_bleu_dark_banners_keep_bright_stats(modules):
+    _, current, _ = modules
+    m = sample()
+    night, panel = (5, 14, 29), (9, 23, 42)
+    blue, red = (49, 142, 255), (246, 72, 89)
+    colors = (night, panel, (236, 242, 250), (17, 72, 119)) + theme()[4:12]
+    m.get_theme = AsyncMock(return_value=colors + (blue, red, night, night))
+    page = asyncio.run(current.build_modern2027_recap(m))
+    for y, background, accent in [(326, (19, 58, 99), blue), (646, (86, 27, 43), red)]:
+        assert page.getpixel((100, y + 7))[:3] == background
+        title = page.crop((40, y + 5, 230, y + 40)).convert("RGB")
+        assert accent in title.getdata()
+        # Barres de participation et de dégâts de la première ligne.
+        for x in (900, 1205):
+            assert page.getpixel((x, y + 84))[:3] == accent
+    assert page.getpixel((145, 1014))[:3] == blue
+    assert page.getpixel((145, 1042))[:3] == red
+
+    # Un autre texte de bandeau explicitement choisi reste prioritaire.
+    white = (255, 255, 255)
+    m.get_theme.return_value = colors + (blue, red, white, white)
+    custom = asyncio.run(current.load_theme(m))
+    assert custom.team_banner(True) == (blue, white)
+    assert custom.team_banner(False) == (red, white)
+
+
 def test_concurrent_accounts_keep_independent_colors(modules):
     _, current, _ = modules
     first, second = sample(), sample()

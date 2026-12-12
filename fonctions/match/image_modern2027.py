@@ -253,12 +253,11 @@ class _Recap:
         t, m = self.theme, self.match
         start = 0 if ally else 5
         accent = t.ally if ally else t.enemy
-        heading = t.ally_title if ally else t.enemy_title
+        header, heading = t.team_banner(ally)
         base = (7, 30, 57) if ally else (45, 15, 28)
         stripe = (12, 38, 67) if ally else (53, 20, 32)
-        header = (19, 58, 99) if ally else (86, 27, 43)
         if t.custom:
-            base, stripe, header = t.background, t.panel, accent
+            base, stripe = t.background, t.panel
         self.box((24, y, 1896, y+310), base, accent)
         self.draw.rounded_rectangle((25, y+1, 1895, y+44), radius=14, fill=header)
         self.draw.rectangle((25, y+15, 1895, y+44), fill=header)

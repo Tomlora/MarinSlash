@@ -76,6 +76,19 @@ class RecapTheme:
     def negative(self):
         return self.ranks.get(10, PALETTE.negative)
 
+    def team_banner(self, ally: bool) -> tuple[Color, Color]:
+        """Fond et texte du bandeau, indépendants des couleurs des statistiques."""
+        accent = self.ally if ally else self.enemy
+        title = self.ally_title if ally else self.enemy_title
+        modern_accent = PALETTE.ally if ally else PALETTE.enemy
+        # Modern Bleu utilise les accents vifs pour les stats et le fond nuit
+        # comme texte des bandeaux. Ne pas remplacer un texte personnalisé.
+        if not self.custom or (
+            accent == modern_accent and title == self.background == PALETTE.background_top
+        ):
+            return ((19, 58, 99) if ally else (86, 27, 43)), modern_accent
+        return accent, title
+
     def grade(self, rank):
         return self.ranks.get(rank, _grade_color(rank))
 
