@@ -1,9 +1,12 @@
 """
-Mixin de scoring pour MatchLol - VERSION 5.0.
+Mixin de scoring pour MatchLol - v5.0 et v5.1 en Ranked Solo/Duo.
 
 Intègre deux systèmes complémentaires avec logique d'ajustement unifiée:
-- Statistiques : moyenne de critères notés sur 10, 70 % de la note MVP/ACE
-- Contribution : cinq dimensions, 30 % de la note MVP/ACE
+- Statistiques : moyenne de critères notés sur 10, 70 % de la note de base
+- Contribution : cinq dimensions, 30 % de la note de base
+
+En Ranked, le barème final adapte cette base au rôle, au profil et à la durée
+avant le classement MVP/ACE et l'arrondi d'affichage.
 
 Les ratios BDD et la durée ajustent les références du rôle. L'utilité ne
 demande que les capacités pertinentes pour le kit/profil. Le calcul effectif
@@ -22,9 +25,11 @@ from typing import Dict, List, Optional, Tuple
 from enum import Enum
 import math
 
+from .scoring_curves import calibrate_ranked
 from .scoring_inputs import game_minutes, participant_indices, extract_early_game, tracked_index, storage_index
 
 SCORING_VERSION = "5.0"
+RANKED_SCORING_VERSION = "5.1"
 STATISTICAL_WEIGHT = 0.70
 CONTRIBUTION_WEIGHT = 0.30
 
@@ -186,6 +191,8 @@ class PlayerMetrics:
     objective_presence: dict = field(default_factory=dict)
     observed_team_kills: int = 0
     scoring_supported: bool = True
+    scoring_version: str = SCORING_VERSION
+    ranked_calibration: Optional[dict] = None
     performance_score: float = 5.0
     explanation_context: dict = field(default_factory=dict)
     
@@ -651,6 +658,8 @@ class ScoringMixin:
         presence = getattr(self, 'scoring_objective_presence', [])
         metrics.objective_presence = dict(presence[i]) if i < len(presence) else {}
         metrics.scoring_supported = metrics.role != 'UNKNOWN' and getattr(self, 'thisQ', '') in ('RANKED', 'FLEX', 'NORMAL', 'SWIFTPLAY', 'CLASH')
+        if metrics.scoring_supported and self.thisQ == 'RANKED':
+            metrics.scoring_version = RANKED_SCORING_VERSION
         participants = getattr(self, 'scoring_participants', [])
         if i < len(participants):
             participant = participants[i]
@@ -767,9 +776,14 @@ class ScoringMixin:
             self._calculate_zscores(metrics)
             self._calculate_breakdown_scores(metrics)
             
-            metrics.performance_score = (
+            base = (
                 STATISTICAL_WEIGHT * metrics.zscore_score +
                 CONTRIBUTION_WEIGHT * metrics.breakdown_score)
+            if metrics.scoring_version == RANKED_SCORING_VERSION:
+                metrics.performance_score, metrics.ranked_calibration = calibrate_ranked(
+                    base, metrics.role, metrics.profile, metrics.game_minutes)
+            else:
+                metrics.performance_score = base
             self.raw_scores_liste.append(metrics.performance_score)
             self.scores_liste.append(round(metrics.performance_score, 1))
             
@@ -860,7 +874,8 @@ class ScoringMixin:
             'team': 'blue' if getattr(self, 'thisTeamIdListe', [100] * 5 + [200] * 5)[player_index] == 100 else 'red',
             'role': self.thisPositionListe[player_index] if player_index < len(self.thisPositionListe) else 'UNKNOWN',
             'score': score,
-            'scoring_version': SCORING_VERSION,
+            'scoring_version': self.player_metrics_liste[player_index].scoring_version,
+            'ranked_calibration': self.player_metrics_liste[player_index].ranked_calibration,
             'scoring_supported': self.player_metrics_liste[player_index].scoring_supported,
             'statistical_score': round(self.player_metrics_liste[player_index].zscore_score, 2),
             'contribution_score': round(self.player_metrics_liste[player_index].breakdown_score, 2),

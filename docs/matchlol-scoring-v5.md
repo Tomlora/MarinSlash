@@ -1,5 +1,78 @@
 # Scoring MatchLoL v5 : échelles atteignables et cohérentes
 
+## v5.1 en Ranked Solo/Duo
+
+Sur **638 parties Ranked** du 28 septembre au 12 décembre 2026, 147 se sont
+terminées sans aucune note à 7. Le maximum observé était de 8,9. Les supports
+tanks et utilitaires atteignaient rarement 7, même avec un bon classement.
+Le nouveau barème vise une note d'au moins 7 pour environ une performance
+sur cinq et une note d'au moins 9 pour environ une sur cinquante.
+
+La v5.1 garde le calcul des critères et des cinq dimensions décrit plus bas.
+La **note de base** reste la somme de 70 % de statistiques et de 30 % de
+contribution. La conversion suivante s'applique uniquement en mode `RANKED`
+avec un rôle reconnu. Flex et les autres modes gardent la v5.0.
+
+| Rôle et profil | Base pour 7 à 30 min | Pour 8 | Pour 9 | Décalage maximal |
+|---|---:|---:|---:|---:|
+| Top, mid, ADC et autres supports | 6,45 | 7,30 | 8,00 | 0,30 |
+| Jungle | 6,75 | 7,40 | 8,00 | 0,25 |
+| Support tank ou utilitaire | 6,10 | 6,70 | 7,35 | 0,10 |
+
+Les notes jusqu'à 5 et la note de 10 restent inchangées. Entre 5, les trois
+repères et 10, la progression est linéaire par segment. Les bases des trois
+repères augmentent du décalage maximal à 20 minutes et diminuent d'autant à
+40 minutes. La variation est linéaire entre ces durées et bornée au-delà.
+Par exemple, en mid, une base de 6,45 donne 7 à 30 minutes. À 40 minutes,
+une base de 6,15 suffit pour atteindre 7.
+
+Le calcul précède l'arrondi au dixième et le classement MVP/ACE. Deux bases
+identiques peuvent donner des notes différentes selon le rôle et le profil.
+Le résultat de la partie n'ajoute aucun point. Il n'y a aucun quota de bonnes
+notes par partie. Le récap enregistre la base et les trois repères dans
+`ranked_calibration`. Les anciens récaps conservent leurs notes d'origine.
+
+### Comparaison sur les mêmes 6 380 performances
+
+| Mesure sur les notes affichées | v5.0 observée | v5.1 simulée |
+|---|---:|---:|
+| Moyenne | 5,42 | 5,67 |
+| Au moins 7 | 12,2 % | 21,5 % |
+| Strictement plus de 7 | 10,7 % | 20,1 % |
+| Au moins 8 | 2,0 % | 8,3 % |
+| Au moins 9 | 0,0 % | 1,8 % |
+| Parties sans aucun 7 ou plus | 147 | 23 |
+
+| Part des notes à 7 ou plus | v5.0 observée | v5.1 simulée |
+|---|---:|---:|
+| Top | 13,0 % | 20,6 % |
+| Jungle | 17,2 % | 22,9 % |
+| Mid | 12,4 % | 21,9 % |
+| ADC | 12,6 % | 20,6 % |
+| Support | 5,9 % | 21,3 % |
+| Parties de 20 min ou moins | 21,0 % | 25,5 % |
+| Parties de plus de 35 min | 6,5 % | 19,7 % |
+
+### Méthode et limites
+
+Exécuter `python scripts/audit_ranked_scoring.py` avec la variable `API_SQL`
+du bot pour reproduire la comparaison en lecture seule. La requête retient
+un récap v5.0 par partie, avec dix notes et deux joueurs par rôle. Elle
+retrouve les profils et durées dans `match_player_scoring_data` grâce à
+l'identité Riot et au champion. Les résultats affichés sont agrégés.
+Les deux composantes archivées sont arrondies au centième et la durée SQL
+est arrondie. Quelques notes proches d'un seuil peuvent donc basculer.
+
+Les repères s'inspirent des 80e, 92,5e et 98e percentiles des 500 premières
+parties. Ils ont été arrondis et ajustés après comparaison avec les 138
+suivantes. Le taux de 7 ou plus simulé vaut respectivement 20,6 % et 24,7 %.
+Sur les 138 dernières parties, il atteint 31,5 % en support. Cet échantillon
+local peut varier avec les joueurs suivis et les mises à jour du jeu.
+Il faudra vérifier ces taux sur de nouvelles parties avant d'affiner les
+repères par champion ou par rang.
+
+## v5.0 et calcul de la note de base
+
 Le barème v4 notait une participation parfaite à 100 % au maximum 6,5/10
 avec une référence de 66 % et 32 éliminations d'équipe. Il demandait aussi
 15,1 CS/min pour 8/10 avec une référence de 7,55. La v5 corrige les courbes

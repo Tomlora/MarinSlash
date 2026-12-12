@@ -1,7 +1,4 @@
-"""Explicit provisional score anchors, shared by calculation and explanations.
-
-These are design references, not percentiles measured on Riot match history.
-"""
+"""Metric references and the final Ranked scale shared with explanations."""
 import math
 
 
@@ -22,6 +19,28 @@ def interpolate(value, anchors):
         if value <= right:
             return a + (b-a)*(value-left)/(right-left)
     return anchors[-1][1]
+
+
+def calibrate_ranked(base, role, profile, minutes):
+    """Map the unrounded 70/30 score to the Ranked scale and freeze its anchors.
+
+    Rounded historical benchmarks, not quotas within a match. See
+    docs/matchlol-scoring-v5.md for the sample and duration adjustment.
+    """
+    if not math.isfinite(base) or not math.isfinite(minutes) or minutes <= 0:
+        raise ValueError('Invalid Ranked score or duration')
+    # Raw scores worth 7, 8 and 9 at 30 min, then maximum duration shift.
+    if role == 'SUPPORT' and profile in ('TANK', 'SUPPORT_UTILITY'):
+        targets, shift = (6.10, 6.70, 7.35), .10
+    elif role == 'JUNGLE':
+        targets, shift = (6.75, 7.40, 8.00), .25
+    else:
+        targets, shift = (6.45, 7.30, 8.00), .30
+    # Short games show a wider spread. Avoid extrapolating beyond 20–40 min.
+    offset = shift * max(-1., min(1., (30 - minutes) / 10))
+    anchors = [(target + offset, grade) for grade, target in enumerate(targets, 7)]
+    score = max(0., base) if base <= 5 else interpolate(base, [(5., 5.), *anchors, (10., 10.)])
+    return score, {'base': base, 'anchors': anchors}
 
 
 def rate_anchors(kind, reference):

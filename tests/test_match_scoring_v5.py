@@ -14,6 +14,62 @@ def engine():
     return importlib.import_module('fonctions.match.scoring_v5')
 
 
+@pytest.mark.parametrize('role,profile', PROFILE_CASES)
+@pytest.mark.parametrize('minutes', [10, 20, 27.5, 30, 40, 60])
+def test_ranked_scale_is_continuous_strictly_increasing_and_keeps_low_scores(
+        modules, role, profile, minutes):
+    calibrate = curves().calibrate_ranked
+
+    def grade(base):
+        return calibrate(base, role, profile, minutes)[0]
+
+    scores = [grade(n / 100) for n in range(1001)]
+    assert scores[:501] == [n / 100 for n in range(501)]
+    assert scores[-1] == 10
+    assert all(a < b for a, b in zip(scores, scores[1:]))
+    assert all(score >= n / 100 - 1e-12 for n, score in enumerate(scores))
+    for base, expected in calibrate(6, role, profile, minutes)[1]['anchors']:
+        assert grade(base) == pytest.approx(expected)
+        assert grade(base + 1e-6) - grade(base - 1e-6) < 1e-5
+
+
+def test_ranked_rejects_invalid_inputs_and_caps_scores(modules):
+    calibrate = curves().calibrate_ranked
+    for base, minutes in [(float('nan'), 30), (6, float('inf')), (6, 0)]:
+        with pytest.raises(ValueError):
+            calibrate(base, 'TOP', 'TANK', minutes)
+    assert calibrate(-1, 'TOP', 'TANK', 30)[0] == 0
+    assert calibrate(11, 'TOP', 'TANK', 30)[0] == 10
+
+
+@pytest.mark.parametrize('role,profile,threshold,shift', [
+    ('MID', 'MAGE', 6.45, .30), ('SUPPORT', 'MAGE', 6.45, .30),
+    ('JUNGLE', 'TANK', 6.75, .25), ('SUPPORT', 'TANK', 6.10, .10),
+    ('SUPPORT', 'SUPPORT_UTILITY', 6.10, .10),
+])
+def test_ranked_seven_depends_on_role_profile_and_duration(modules, role, profile, threshold, shift):
+    calibrate = curves().calibrate_ranked
+    for minutes, factor in [(10, 1), (20, 1), (25, .5), (30, 0), (40, -1), (60, -1)]:
+        base = threshold + shift * factor
+        assert calibrate(base, role, profile, minutes)[0] == pytest.approx(7)
+        assert calibrate(base + .1, role, profile, minutes)[0] > 7
+
+
+def test_ranked_uses_unrounded_calibration_for_mvp_and_ace(modules, monkeypatch):
+    match = match_fixture(modules)
+    # One support overtakes the mid. The top two round to the same grade.
+    bases = [4.] * 10
+    bases[2], bases[9] = 6.45, 6.101
+    monkeypatch.setattr(match, '_calculate_zscores', lambda m: setattr(m, 'zscore_score', bases[m.player_index]))
+    monkeypatch.setattr(match, '_calculate_breakdown_scores', lambda m: setattr(m, 'breakdown_score', bases[m.player_index]))
+    calculate(match)
+    assert match.scores_liste[2] == match.scores_liste[9] == 7
+    assert match.mvp_index == match.ace_index == 9
+    assert match._get_player_rank(2) == 2
+    assert match.raw_scores_liste[9] > match.raw_scores_liste[2]
+    assert match.scores_liste.count(4.) == 8
+
+
 @pytest.mark.parametrize('kind', ['kda','cs','gold','damage','dpg','vision','utility','cc','pinks'])
 def test_rate_scales_are_continuous_monotone_and_reach_ten(modules, kind):
     c = curves()

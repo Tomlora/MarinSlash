@@ -390,13 +390,27 @@ def test_database_partial_invalid_values_keep_safe_defaults(modules, monkeypatch
     assert adj.kp_mult == 1.12
 
 
-def test_recalculation_is_idempotent_and_components_explain_final(modules):
-    match = calculate(match_fixture(modules))
+@pytest.mark.parametrize("mode", ["RANKED", "FLEX", "NORMAL", "SWIFTPLAY", "CLASH", "ARAM"])
+def test_recalculation_is_idempotent_and_components_explain_final(modules, mode):
+    match = match_fixture(modules)
+    match.thisQ = mode
+    calculate(match)
     old = list(match.raw_scores_liste)
     asyncio.run(match.calculate_all_scores())
     assert match.raw_scores_liste == old
     for m in match.player_metrics_liste:
-        assert m.performance_score == pytest.approx(.7*m.zscore_score + .3*m.breakdown_score)
+        base = .7*m.zscore_score + .3*m.breakdown_score
+        summary = match.get_performance_summary_for_player(m.player_index)
+        if mode == "RANKED":
+            assert m.ranked_calibration["base"] == pytest.approx(base)
+            assert summary["scoring_version"] == m.explanation_context["scoring_version"] == "5.1"
+            assert m.performance_score >= base
+        else:
+            assert m.ranked_calibration is None
+            assert summary["scoring_version"] == m.explanation_context["scoring_version"] == "5.0"
+            assert m.performance_score == pytest.approx(base)
+        assert match.raw_scores_liste[m.player_index] == m.performance_score
+        assert summary["score"] == round(m.performance_score, 1)
         assert math.isfinite(m.performance_score)
 
 
