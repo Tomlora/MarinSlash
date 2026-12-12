@@ -26,7 +26,7 @@ async def _selected_recap_format(match: Any) -> str:
         value = str(data.get(0, {}).get("recap_format", "legacy")).lower()
     except Exception:
         value = "legacy"
-    return value if value in {"legacy", "modern"} else "legacy"
+    return value if value in {"legacy", "modern", "modern2027"} else "legacy"
 
 
 async def _save_modern_recap(match: Any, image: Image.Image, name_img: str, embed: Any) -> Any:
@@ -48,7 +48,9 @@ async def _save_modern_recap(match: Any, image: Image.Image, name_img: str, embe
     return embed
 
 
-async def _render_selected_modern_recap(match: Any, name_img: str, embed: Any, dif_lp: Any) -> Any:
+async def _render_selected_modern_recap(
+    match: Any, name_img: str, embed: Any, dif_lp: Any, recap_format: str = "modern"
+) -> Any:
     """Préserve les mises à jour effectuées historiquement pendant le rendu."""
     requete_perso_bdd(
         """
@@ -76,7 +78,12 @@ async def _render_selected_modern_recap(match: Any, name_img: str, embed: Any, d
     except Exception:
         pass
 
-    image = await build_modern_recap(match, dif_lp)
+    if recap_format == "modern2027":
+        from .image_modern2027 import build_modern2027_recap
+
+        image = await build_modern2027_recap(match, dif_lp)
+    else:
+        image = await build_modern_recap(match, dif_lp)
     return await _save_modern_recap(match, image, name_img, embed)
 
 
@@ -95,9 +102,9 @@ def install_modern_recap(match_class: Any) -> None:
 
     async def resume_general(self: Any, name_img: str, embed: Any, difLP: Any):
         recap_format = await _selected_recap_format(self)
-        if recap_format == "modern" and self.thisQ in supported_modes:
+        if recap_format in {"modern", "modern2027"} and self.thisQ in supported_modes:
             try:
-                return await _render_selected_modern_recap(self, name_img, embed, difLP)
+                return await _render_selected_modern_recap(self, name_img, embed, difLP, recap_format)
             except Exception as exc:
                 print(f"Erreur rendu recap moderne ({self.last_match}) : {exc}")
         return await legacy_resume(self, name_img, embed, difLP)
