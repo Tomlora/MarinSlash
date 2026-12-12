@@ -104,6 +104,25 @@ def capture_roles(match, index, data, source):
                          "share": 100 * counts[main] / total}
 
 
+def solo_rank(tier, division):
+    if not tier or tier == "UNRANKED":
+        return None
+    if not division or tier in ("MASTER", "GRANDMASTER", "CHALLENGER"):
+        return tier
+    return f"{tier} {division}"
+
+
+def game_stats(player):
+    """Conserver les totaux de fin de partie sans confondre valeur absente et zéro."""
+    lane = count(player.get("totalMinionsKilled"))
+    jungle = count(player.get("neutralMinionsKilled"))
+    return {
+        "gold": count(player.get("goldEarned")),
+        "cs": lane + jungle if lane is not None and jungle is not None else None,
+        "damage": count(player.get("totalDamageDealtToChampions")),
+    }
+
+
 def snapshot_players(match):
     """Rosters complets, même lorsque les fournisseurs ne renvoient aucun profil."""
     try:
@@ -126,6 +145,8 @@ def snapshot_players(match):
             role = ROLES.get(str(player.get("teamPosition") or player.get("individualPosition") or "").lower())
             saved.append({
                 "id": player.get("participantId"), "team": player["teamId"],
+                "tracked": player is tracked, "game": game_stats(player),
+                "rank": solo_rank(fallback("liste_tier"), fallback("liste_rank")),
                 "name": str(player.get("riotIdGameName") or fallback("thisRiotIdListe") or "Joueur")[:60],
                 "tag": str(player.get("riotIdTagline") or fallback("thisRiotTagListe"))[:20],
                 "champion_name": str(player.get("championName") or fallback("thisChampNameListe") or "Champion inconnu")[:40],
@@ -174,6 +195,47 @@ def profile_text(player):
     return "\n".join(lines)
 
 
+def matchup_player(player):
+    name = " ".join(f"{player['name']}#{player['tag']}".split())
+    champion = player.get("champion")
+    if not champion:
+        history = "WR indisponible"
+    elif not champion["games"]:
+        history = "Aucune partie"
+    else:
+        games = champion["games"]
+        rate = percent(champion["winrate"]).replace(".", ",")
+        history = f"{rate} sur {games} partie{'s' if games > 1 else ''}"
+    return f"{name} · {player.get('rank') or 'Rang indisponible'} · {history}"
+
+
+def matchup_fields(data):
+    """Comparer un seul joueur par camp et par rôle, quel que soit l'ordre Riot."""
+    fields = []
+    for role in ROLE_ORDER:
+        pair = [p for p in data["players"] if p.get("role") == role]
+        if len(pair) != 2 or pair[0]["team"] == pair[1]["team"]:
+            continue
+        ally, enemy = sorted(pair, key=lambda p: p["team"] != data["allied_team"])
+        ally_stats, enemy_stats = ally.get("game") or {}, enemy.get("game") or {}
+        gaps = []
+        for key, label in (("gold", "or"), ("cs", "CS"), ("damage", "dégâts")):
+            left, right = ally_stats.get(key), enemy_stats.get(key)
+            if left is None or right is None:
+                continue
+            gap = left - right
+            value = f"{gap:+,}".replace(",", " ") if gap else "0"
+            gaps.append(f"**{value}** {label}")
+        if not gaps:
+            continue
+        marker = "▶ " if ally.get("tracked") else ""
+        fields.append((
+            f"{marker}{role} · {ally['champion_name']} vs {enemy['champion_name']}",
+            f"🔵 {matchup_player(ally)}\n🔴 {matchup_player(enemy)}\n" + " · ".join(gaps),
+        ))
+    return fields
+
+
 def build_player_pages(match, data):
     from .match_views import make_pages, _finish, _champion_icon
     if not data or data.get("version") != 1:
@@ -191,8 +253,20 @@ def build_player_pages(match, data):
         sources = sorted({p['source'] for p in roster if p.get('source')})
         note = "Statistiques Solo/Duo disponibles au moment du récap · " + (", ".join(sources) or "Source indisponible")
         pages += make_pages("👥 Caractéristiques · " + title, match, fields, note, color)
-    for i, page in enumerate(pages):
-        page.set_footer(text=f"Page {i + 1}/{len(pages)} · OTP : ≥20 parties, >70 % du champion · Autofill : rôle ≤15 %, historique >30 parties (estimation)")
+    team_pages = len(pages)
+    duels = matchup_fields(data)
+    if duels:
+        pages += make_pages(
+            "⚖️ Face-à-face par rôle", match, duels,
+            "🔵 Allié · 🔴 Adversaire · Rang Solo/Duo et WR sur le champion au moment du récap.\n"
+            "Écarts en fin de partie (allié − adversaire) pour l’or, les CS et les dégâts aux champions.",
+        )
+    for i, page in enumerate(pages, 1):
+        if i <= team_pages:
+            legend = "OTP : ≥20 parties, >70 % du champion · Autofill : rôle ≤15 %, historique >30 parties (estimation)"
+        else:
+            legend = "Seuls les duels avec un rôle unique de chaque côté et des données comparables sont affichés."
+        page.set_footer(text=f"Page {i}/{len(pages)} · {legend}")
     return pages
 
 

@@ -9,10 +9,23 @@ coexistent avec Records, Teamfight, Ganks, Score, Or et Challenges sur deux lign
 `data.players` sont écrits ensemble dans la même ligne JSONB ; un test vérifie
 leur conservation lors d'une réanalyse.
 
-Le bouton **Caractéristiques des joueurs** du récap ouvre une réponse privée avec
-deux pages : cinq **alliés**, puis cinq **adversaires**. L'équipe du compte suivi
-est identifiée par son PUUID et son véritable `teamId` Riot ; jouer côté rouge
-ne renverse pas les libellés. Les joueurs sont ordonnés par rôle.
+Le bouton **Caractéristiques des joueurs** du récap ouvre une réponse privée.
+Les onglets **Alliés** et **Adversaires** présentent cinq joueurs chacun, par
+rôle. Le PUUID et le `teamId` Riot du compte suivi déterminent le camp allié,
+y compris lorsque ce compte joue côté rouge.
+
+L’onglet **Face-à-face** compare les champions joués au même poste. La flèche
+▶ indique le duel du compte suivi. Chaque ligne affiche le Riot ID, le rang
+Solo/Duo et le taux de victoire sur le champion avec le nombre de parties,
+quand ces données sont disponibles. Les écarts d’or, de CS (jungle comprise)
+et de dégâts aux champions correspondent aux totaux de fin de partie de
+l’allié moins ceux de son adversaire. Un écart positif indique une avance alliée.
+
+Un duel nécessite un seul joueur à ce poste dans chaque camp et au moins un
+écart calculable. Une statistique manquante d’un côté masque uniquement cet
+écart. Les anciens récaps sans ces totaux conservent les deux onglets d’équipe.
+Le rang et les totaux proviennent des données Riot déjà reçues et sont conservés
+dans `data.players` avec les profils.
 
 Chaque fiche contient le nom et tag, l'emote du champion (ou son nom si l'emote
 manque), le winrate global Solo/Duo et ses victoires/défaites, le même bilan sur le
