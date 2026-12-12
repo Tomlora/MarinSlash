@@ -18,7 +18,7 @@ from fonctions.match.player_profiles import load_players, build_player_pages
 log = logging.getLogger(__name__)
 OPEN_RE = re.compile(r"^lolview_open_(teamfight|ganks|score|gold|analysis|progress|players)_([A-Z0-9]+_[0-9]+)_([0-9]+)$")
 PAGE_RE = re.compile(
-    r"^lolview_page_(teamfight|ganks|score|gold|analysis|progress|players)_([A-Z0-9]+_[0-9]+)_([0-9]+)_([0-9]+)_(?:prev|next)$"
+    r"^lolview_page_(teamfight|ganks|score|gold|analysis|progress|players)_([A-Z0-9]+_[0-9]+)_([0-9]+)_([0-9]+)_(?:prev|next|go)$"
 )
 LOAD_TIMEOUT = 8
 GOLD_MODE_RE = re.compile(r"^lolgold_(relative|total)_([A-Z0-9]+_[0-9]+)_([0-9]+)$")
@@ -26,6 +26,17 @@ GOLD_MODE_RE = re.compile(r"^lolgold_(relative|total)_([A-Z0-9]+_[0-9]+)_([0-9]+
 
 def page_components(kind, match_id, joueur, index, total):
     token = f"{kind}_{match_id}_{joueur}"
+    close = interactions.Button(
+        style=interactions.ButtonStyle.DANGER, label="Fermer", custom_id="lolview_close",
+    )
+    if kind == "players" and total in (2, 3):
+        labels = ("Alliés", "Adversaires", "Face-à-face")
+        tabs = [interactions.Button(
+            style=interactions.ButtonStyle.PRIMARY if i == index else interactions.ButtonStyle.SECONDARY,
+            label=label, disabled=i == index, custom_id=f"lolview_page_{token}_{i}_go",
+        ) for i, label in enumerate(labels[:total])]
+        return [interactions.ActionRow(*tabs, close)]
+
     return [interactions.ActionRow(
         interactions.Button(
             style=interactions.ButtonStyle.SECONDARY, label="◀ Précédent",
@@ -35,9 +46,7 @@ def page_components(kind, match_id, joueur, index, total):
             style=interactions.ButtonStyle.PRIMARY, label="Suivant ▶",
             custom_id=f"lolview_page_{token}_{min(total - 1, index + 1)}_next", disabled=index >= total - 1,
         ),
-        interactions.Button(
-            style=interactions.ButtonStyle.DANGER, label="Fermer", custom_id="lolview_close",
-        ),
+        close,
     )]
 
 

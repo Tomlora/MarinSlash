@@ -43,6 +43,23 @@ def filled_match():
     return match
 
 
+def matchup_match():
+    match = filled_match()
+    # Les listes du bot commencent par l'équipe suivie, contrairement au détail Riot.
+    match.liste_tier = ['DIAMOND'] * 5 + ['EMERALD'] * 5
+    match.liste_rank = ['I', 'II', 'III', 'IV', 'I'] * 2
+    for i, player in enumerate(match.match_detail['info']['participants']):
+        player.update(goldEarned=10000, totalMinionsKilled=20, neutralMinionsKilled=0,
+                      totalDamageDealtToChampions=11300)
+        if i == 7:
+            player.update(goldEarned=10981, totalMinionsKilled=18, neutralMinionsKilled=1,
+                          totalDamageDealtToChampions=34200)
+        elif i == 2:
+            player.update(championName='Yasuo', neutralMinionsKilled=31)
+            match.player_profiles_raw['p2']['champion'] = PROFILES.results({'wins': 2, 'losses': 1})
+    return match
+
+
 def test_exact_counts_low_samples_and_champion_roles_are_aggregated():
     match = profile_match()
     PROFILES.capture_global(match, 0, {'wins': 1, 'losses': 2, 'winrate': 33}, 'U.GG')
@@ -120,15 +137,61 @@ def test_two_real_embeds_allies_first_and_five_fields_each(render_modules, monke
     assert len(PROFILES.build_player_pages(match, None)) == 1
 
 
+@pytest.mark.parametrize('puuid,expected', [('p7', ('+981', '-32', '+22 900')), ('p2', ('-981', '+32', '-22 900'))])
+def test_matchups_follow_tracked_team_and_puuid_in_role_order(render_modules, puuid, expected):
+    match = matchup_match()
+    match.puuid = puuid
+    saved = json.loads(json.dumps(PROFILES.snapshot_players(match), allow_nan=False))
+    saved['players'].reverse()
+    pages = PROFILES.build_player_pages({'match_id': 'EUW1_123', 'mode': 'RANKED'}, saved)
+    assert len(pages) == 3 and pages[-1].title == '⚖️ Face-à-face par rôle'
+    assert all(len(page) < 6000 and len(page.fields) == 5 for page in pages)
+    assert all(f'Page {i}/3' in page.footer.text for i, page in enumerate(pages, 1))
+    fields = pages[-1].fields
+    assert [f.name.split(' · ')[0] for f in fields] == ['TOP', 'JUNGLE', '▶ MID', 'ADC', 'SUPPORT']
+    assert '**0** or · **0** CS · **0** dégâts' in fields[0].value
+    assert 'Même nom#T5' in fields[0].value and 'Même nom#T0' in fields[0].value
+    assert 'Joueur 7#T7 · DIAMOND III · 30 % sur 100 parties' in fields[2].value
+    assert 'Joueur 2#T2 · EMERALD III · 66,7 % sur 3 parties' in fields[2].value
+    assert fields[2].name.endswith('Ahri vs Yasuo' if puuid == 'p7' else 'Yasuo vs Ahri')
+    gold, cs, damage = expected
+    assert fields[2].value.endswith(f'**{gold}** or · **{cs}** CS · **{damage}** dégâts')
+
+
+def test_matchups_skip_ambiguous_roles_and_incomplete_values():
+    match = matchup_match()
+    players = match.match_detail['info']['participants']
+    players[0]['teamPosition'] = 'JUNGLE'  # TOP manquant et deux junglers dans une équipe
+    del players[2]['neutralMinionsKilled']
+    players[7]['totalDamageDealtToChampions'] = float('nan')
+    match.liste_tier[2] = 'UNRANKED'
+    match.liste_tier[7] = 'MASTER'
+    match.player_profiles_raw['p7']['champion'] = None
+    match.player_profiles_raw['p2']['champion'] = PROFILES.results({'wins': 0, 'losses': 0})
+    data = PROFILES.snapshot_players(match)
+    fields = PROFILES.matchup_fields(data)
+    assert [name.split(' · ')[0] for name, _ in fields] == ['▶ MID', 'ADC', 'SUPPORT']
+    assert fields[0][1].splitlines()[-1] == '**+981** or'
+    assert 'Rang indisponible · WR indisponible' in fields[0][1]
+    assert 'MASTER · Aucune partie' in fields[0][1]
+    for p in data['players']:
+        p['role'] = None
+    assert PROFILES.matchup_fields(data) == []
+
+
 def test_storage_is_persistent_and_loader_handles_legacy(render_modules, monkeypatch):
     _, cog, details = render_modules
     queries = []
     monkeypatch.setattr(details, 'requete_perso_bdd', lambda sql, params=None: queries.append((sql, params)))
-    match = filled_match()
+    match = matchup_match()
     assert details.save_recap_details(match)
     data = json.loads(queries[-1][1]['data'])
     assert len(data['players']['players']) == 10
     monkeypatch.setattr(details, 'load_details', lambda *args: ({'match_id': 'EUW1_123', 'mode': 'RANKED'}, data, {}))
+    assert len(cog.load_pages('players', 'EUW1_123', 5)) == 3
+    for player in data['players']['players']:
+        for key in ('game', 'rank', 'tracked'):
+            del player[key]
     assert len(cog.load_pages('players', 'EUW1_123', 5)) == 2
     monkeypatch.setattr(details, 'load_details', lambda *args: ({'match_id': 'EUW1_123'}, {}, {}))
     assert 'ancien récap' in cog.load_pages('players', 'EUW1_123', 5)[0].fields[0].value
@@ -139,7 +202,7 @@ def test_private_callback_acknowledges_before_load_and_paginates(render_modules,
     events = []
     async def defer(**kwargs):
         events.append(('ack', kwargs))
-    pages = PROFILES.build_player_pages({'mode': 'RANKED', 'match_id': 'EUW1_123'}, PROFILES.snapshot_players(filled_match()))
+    pages = PROFILES.build_player_pages({'mode': 'RANKED', 'match_id': 'EUW1_123'}, PROFILES.snapshot_players(matchup_match()))
     def load(*args):
         assert events and events[-1][0] == 'ack'
         return pages
@@ -151,12 +214,23 @@ def test_private_callback_acknowledges_before_load_and_paginates(render_modules,
     assert ctx.send.call_args.kwargs['ephemeral'] is True
     assert ctx.send.call_args.kwargs['embeds'].title.endswith('Alliés')
     controls = ctx.send.call_args.kwargs['components'][0].to_dict()['components']
-    assert controls[0]['disabled'] and not controls[1]['disabled']
-    assert len({c['custom_id'] for c in controls}) == 3
-    ctx.custom_id = controls[1]['custom_id']
+    assert [c['label'] for c in controls] == ['Alliés', 'Adversaires', 'Face-à-face', 'Fermer']
+    assert [c['disabled'] for c in controls] == [True, False, False, False]
+    assert len({c['custom_id'] for c in controls}) == 4
+    ctx.custom_id = controls[2]['custom_id']
     asyncio.run(module.LolMatchViews.on_page.callback(cog, ctx))
     assert events[-1] == ('ack', {'edit_origin': True})
+    assert ctx.edit_origin.call_args.kwargs['embeds'] is pages[2]
+    tabs = ctx.edit_origin.call_args.kwargs['components'][0].to_dict()['components']
+    assert [c['disabled'] for c in tabs] == [False, False, True, False]
+    assert ctx.send.await_count == 1
+    # Anciennes réponses privées avec pagination par flèches.
+    pages.pop()
+    ctx.custom_id = 'lolview_page_players_EUW1_123_5_1_next'
+    asyncio.run(module.LolMatchViews.on_page.callback(cog, ctx))
     assert ctx.edit_origin.call_args.kwargs['embeds'].title.endswith('Adversaires')
+    tabs = ctx.edit_origin.call_args.kwargs['components'][0].to_dict()['components']
+    assert [c['label'] for c in tabs] == ['Alliés', 'Adversaires', 'Fermer']
 
 
 def test_map_and_profiles_are_saved_together_on_reanalysis(render_modules, monkeypatch):
