@@ -1,190 +1,235 @@
-"""
-Classe matchlol - Partie 7: Détection des joueurs (smurf, OTP, autofill, etc.).
-"""
-
-import pandas as pd
+"""Détections du lobby et objectifs personnels du récap de partie."""
+import asyncio
+import logging
+import re
+from collections import Counter, defaultdict
 
 from fonctions.gestion_bdd import lire_bdd_perso, requete_perso_bdd
-from fonctions.channels_discord import mention
-from utils.emoji import emote_champ_discord, emote_rank_discord
+from .ganks import GamePhase
+from .player_profiles import ROLES, ROLE_ORDER, count
+from .recap_fields import LobbyRole
+from .records_ui import _champion_icon
+
+log = logging.getLogger(__name__)
+SIDES = ("🔵", "🔴")
+EMOTE = re.compile(r"<a?:\w+:\d+>")
+LINE_WIDTH = 48
+
+
+def _label(value, limit=16):
+    """Les champs Riot et LoLPros ne doivent pas injecter de Markdown ou de ligne."""
+    text = " ".join(str(value or "").split())
+    if text.lower() in ("nan", "none"):
+        return ""
+    text = re.sub(r"[<>*_~|`]", "", text)
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def _width(text):
+    return len(EMOTE.sub("  ", text).replace("*", "").replace("`", ""))
+
+
+def _player_block(player, notes):
+    """Garder chaque observation sur une ligne courte, sans répéter le pseudo."""
+    lines = [player]
+    for note in notes:
+        candidate = f"{lines[-1]} · {note}"
+        if _width(candidate) <= LINE_WIDTH:
+            lines[-1] = candidate
+        else:
+            lines.append(f"↳ {note}")
+    return "\n".join(lines)
+
+
+def _jungle_line(events, side):
+    if events is None:
+        return ""
+    label = ("Jungle alliée", "Jungle ennemie")[side]
+    prefix = f"🗺️ {SIDES[side]} {label} : "
+    lanes = ("top", "mid", "bot")
+    attempts = Counter(event.lane.value for event in events
+                       if event.game_phase == GamePhase.EARLY and event.lane.value in lanes)
+    if not attempts:
+        return prefix + "aucune tentative"
+    best = max(attempts.values())
+    leaders = [lane.upper() for lane in lanes if attempts[lane] == best]
+    total = sum(attempts.values())
+    if len(leaders) > 1:
+        return prefix + f"**{'/'.join(leaders)}** (**{best}/{total}** par lane)"
+    unit = "tentative" if total == 1 else "tentatives"
+    detail = f"**{leaders[0]}** (**{best}/{total}** {unit})"
+    line = prefix + "appui " + detail
+    return line if _width(line) <= LINE_WIDTH else prefix + detail
+
+
+def _pro_players(accounts):
+    if not accounts:
+        return {}
+    try:
+        rows = lire_bdd_perso(
+            """SELECT a.compte, a.joueur, p.role, p.team_plug
+               FROM data_acc_proplayers a LEFT JOIN data_proplayers p ON a.joueur = p.plug
+               WHERE a.region = 'EUW' AND LOWER(a.compte) = ANY(:accounts)""",
+            index_col=None, params={"accounts": accounts}
+        ).T.to_dict("records")
+        return {row["compte"].lower(): row for row in rows}
+    except Exception:
+        log.warning("Comptes professionnels indisponibles pour ce lobby", exc_info=True)
+        return {}
+
+
+def _games(n):
+    return f"{n} partie{'s' if n != 1 else ''}"
+
+
+def _winrate(notes, stats, games, minimum, icon=""):
+    wr = count(stats.get("winrate"))
+    if games >= minimum and wr is not None and (wr <= 40 or 70 <= wr <= 100):
+        category = "observations_smurf" if wr >= 70 else "observations_mauvais_joueur"
+        champion = f" sur {icon}" if icon else ""
+        notes[category].append(f"**{wr} %** de victoires{champion} ({_games(games)})")
+
+
+def _profile_notes(match, pseudo, role, notes):
+    # Ces sources n'ont pas de tag. Ne pas les utiliser en cas d'homonymie.
+    played = getattr(match, "all_role", {}).get(pseudo, {}).get(role.lower(), {})
+    preferred = getattr(match, "role_pref", {}).get(pseudo, {})
+    main = ROLES.get(str(preferred.get("main_role")).lower())
+    share = count(preferred.get("poids_role"))
+    weight = count(played.get("poids"))
+    games = count(getattr(match, "role_count", {}).get(pseudo))
+    if (main and main != role and share is not None and weight is not None
+            and weight <= 15 and games is not None and games > 30):
+        notes["first_time"].extend(["Autofill probable", f"{share} % en {main.lower()}"])
+
+    streak = getattr(match, "dict_serie", {}).get(pseudo, {})
+    n = count(streak.get("count"))
+    result = {"Victoire": "victoires", "Défaite": "défaites", "Defaite": "défaites"}.get(streak.get("mot"))
+    if n is not None and n >= 5 and result:
+        notes["serie_victoire"].append(f"{n} {result} de suite")
+
+
+def _champion_notes(notes, stats, icon):
+    if not isinstance(stats, dict):
+        return
+    games = count(stats.get("totalMatches"))
+    if games is None:
+        return
+    share = count(stats.get("poids_games"))
+    if games <= 5:
+        notes["first_time"].extend([f"Débute sur {icon}", f"**{_games(games)}**"])
+    elif games >= 20 and share is not None and share > 70:
+        notes["otp"].append(f"**OTP** {icon}")
+        detail = f"{share} % des parties sur {icon}"
+        wr = count(stats.get("winrate"))
+        if wr is not None:
+            detail += f" · {wr} % de victoires"
+        notes["otp"].append(detail)
+    else:
+        _winrate(notes, stats, games, 15, icon)
+
+
+def _cs_lead(match, sides):
+    if any(len(side) != 1 for side in sides):
+        return {}
+    minions = getattr(match, "thisMinionListe", ())
+    monsters = getattr(match, "thisJungleMonsterKilledListe", ())
+    ally, enemy = (side[0] for side in sides)
+    if max(ally, enemy) >= min(len(minions), len(monsters)):
+        return {}
+    a, b = (minions[i] + monsters[i] for i in (ally, enemy))
+    if abs(a - b) <= 70:
+        return {}
+    leader = ally if a > b else enemy
+    return {leader: f"**{abs(a - b)} CS d’avance** ({max(a, b)} vs {min(a, b)})"}
+
+
+def _player_notes(match, pro, role, pseudo, champion, overall, icon, lead):
+    notes = defaultdict(list)
+    if pro:
+        notes["observations_proplayers"].append(f"`PRO` **{_label(pro['joueur'])}**")
+        job, team = _label(pro["role"], 12), _label(pro["team_plug"], 22)
+        detail = f"{job} chez {team}" if team else job
+        if detail:
+            notes["observations_proplayers"].append(detail.strip())
+    _champion_notes(notes, champion, icon)
+    if isinstance(overall, dict):
+        _winrate(notes, overall, count(overall.get("nbgames")) or 0, 20)
+    if pseudo:
+        _profile_notes(match, pseudo, role, notes)
+    if lead:
+        notes["ecart_cs_txt"].append(lead)
+    return notes
+
+
+def _ordered_notes(notes):
+    # Le détail de l'OTP vient après la série pour laisser les deux sur la même ligne.
+    for category, items in notes.items():
+        yield from items[:1] if category == "otp" else items
+    yield from notes.get("otp", [])[1:]
 
 
 class DetectionMixin:
     """Mixin pour la détection de patterns joueurs."""
 
-    async def detection_joueurs_pro(self):
-        """Détecte les joueurs professionnels dans la partie."""
-        df_data_pro = lire_bdd_perso(
-            '''SELECT data_acc_proplayers.*, data_proplayers.home, data_proplayers.role, data_proplayers.team_plug 
-            FROM data_acc_proplayers
-            LEFT JOIN data_proplayers ON data_acc_proplayers.joueur = data_proplayers.plug
-            WHERE region = 'EUW' ''',
-            index_col=None
-        ).T
+    async def get_lobby_analysis(self) -> list[LobbyRole]:
+        """Parcourir les joueurs dans l'ordre du match, jamais dans l'ordre des réponses API."""
+        names = self.thisRiotIdListe
+        duplicates = Counter(name.lower() for name in names)
+        accounts = [f"{name}#{tag}".lower() for name, tag in zip(names, self.thisRiotTagListe)]
+        pros = await asyncio.to_thread(_pro_players, accounts)
+        overall = {key.lower(): value for key, value in getattr(self, "winrate_joueur", {}).items()}
+        champions = {key.lower(): value for key, value in getattr(self, "winrate_champ_joueur", {}).items()}
+        icons = [_champion_icon(name) for name in self.thisChampNameListe]
 
-        df_data_pro['tag'] = df_data_pro['compte'].apply(
-            lambda x: x.split('#')[1].upper() if '#' in x else ''
-        )
-        df_data_pro['compte'] = df_data_pro['compte'].apply(lambda x: x.split('#')[0])
+        # Les cinq premiers indices correspondent toujours à l'équipe suivie.
+        by_role = {role: ([], []) for role in ROLE_ORDER}
+        for i, position in enumerate(self.thisPositionListe):
+            role = ROLES.get(str(position).lower(), "AUTRE")
+            side = 0 if i < 5 else 1
+            by_role.setdefault(role, ([], []))[side].append(i)
 
-        self.observations_proplayers = ''
+        observations = defaultdict(list)
+        result = []
+        for role, sides in by_role.items():
+            header = f"`{role}`"
+            if role in ROLE_ORDER and all(len(side) == 1 for side in sides):
+                header += "  " + " vs ".join(icons[side[0]] or "❔" for side in sides)
+            jungle = ""
+            if role == "JUNGLE":
+                lines = [_jungle_line(getattr(self, attr, None), side)
+                         for side, attr in enumerate(("ally_ganks", "enemy_ganks"))]
+                jungle = "\n".join(filter(None, lines))
 
-        for num_joueur, (joueur, riot_tag) in enumerate(zip(self.thisPseudoListe, self.thisRiotTagListe)):
-            riot_tag = riot_tag.upper()
-            match_df = df_data_pro[
-                (df_data_pro['compte'] == joueur) & (df_data_pro['tag'] == riot_tag)
-            ]
-
-            if not match_df.empty:
-                name_joueur = match_df['joueur'].values[0]
-                role_joueur = match_df['role'].values[0]
-                team_joueur = match_df['team_plug'].values[0]
-                champ_joueur = self.thisChampNameListe[num_joueur]
-                emote_champ = emote_champ_discord.get(champ_joueur.capitalize(), f'({champ_joueur})')
-                emote = ':blue_circle:' if num_joueur <= 4 else ':red_circle:'
-
-                if team_joueur in ('', None):
-                    self.observations_proplayers += f'{emote} **{name_joueur}** {emote_champ} : {role_joueur} \n'
-                else:
-                    self.observations_proplayers += f'{emote} **{name_joueur}** {emote_champ} : {role_joueur} chez {team_joueur} \n'
-
-    async def detection_smurf(self):
-        """Détecte les potentiels smurfs basé sur le winrate."""
-        self.observations_smurf = ''
-
-        for num, (joueur, stat) in enumerate(self.winrate_joueur.items()):
-            if (joueur != f'{self.riot_id.lower()}#{self.riot_tag.upper()}' and
-                    stat['winrate'] >= 70 and stat['nbgames'] >= 20):
-                emote = ':blue_circle:' if num <= 4 else ':red_circle:'
-                self.observations_smurf += (
-                    f'{emote} **{joueur.split("#")[0]}** : WR : {stat["winrate"]}% '
-                    f'({stat["nbgames"]} parties) \n'
-                )
-
-        for num, (joueur, stat) in enumerate(self.winrate_champ_joueur.items()):
-            if isinstance(stat, dict):
-                if (joueur != f'{self.riot_id.lower()}#{self.riot_tag.upper()}' and
-                        stat['winrate'] >= 70 and stat['totalMatches'] >= 15):
-                    emote_champ = emote_champ_discord.get(
-                        stat["championId"].capitalize(), stat["championId"]
+            players = []
+            lead = _cs_lead(self, sides) if role in ROLE_ORDER else {}
+            for side, indices in enumerate(sides):
+                for i in indices:
+                    key = accounts[i]
+                    pseudo = names[i].lower()
+                    display = _label(names[i])
+                    if duplicates[pseudo] > 1:
+                        display += "#" + _label(self.thisRiotTagListe[i], 5)
+                    player = f"{SIDES[side]} **{display}**"
+                    tracked = i == self.thisId % 5
+                    notes = _player_notes(
+                        self, pros.get(key), role, pseudo if duplicates[pseudo] == 1 else None,
+                        None if tracked else champions.get(key), None if tracked else overall.get(key),
+                        icons[i] or "❔", lead.get(i),
                     )
-                    emote = ':blue_circle:' if num <= 4 else ':red_circle:'
-                    self.observations_smurf += (
-                        f'{emote} **{joueur.split("#")[0]}** : WR : {stat["winrate"]}% '
-                        f'({stat["totalMatches"]} parties) sur {emote_champ} \n'
-                    )
+                    if notes:
+                        for category, items in notes.items():
+                            observations[category].append(_player_block(player, items))
+                        players.append(_player_block(player, _ordered_notes(notes)))
 
-    async def detection_mauvais_joueur(self):
-        """Détecte les joueurs avec un faible winrate."""
-        self.observations_mauvais_joueur = ''
+            if players or jungle:
+                result.append(LobbyRole(header, players, jungle))
 
-        for num, (joueur, stat) in enumerate(self.winrate_joueur.items()):
-            if (joueur != f'{self.riot_id.lower()}#{self.riot_tag.upper()}' and
-                    stat['winrate'] <= 40 and stat['nbgames'] >= 20):
-                emote = ':blue_circle:' if num <= 4 else ':red_circle:'
-                self.observations_mauvais_joueur += (
-                    f'{emote} **{joueur.split("#")[0]}** : WR : {stat["winrate"]}% '
-                    f'({stat["nbgames"]} parties) \n'
-                )
-
-        for num, (joueur, stat) in enumerate(self.winrate_champ_joueur.items()):
-            if isinstance(stat, dict):
-                if (joueur != f'{self.riot_id.lower()}#{self.riot_tag.upper()}' and
-                        stat['winrate'] <= 40 and stat['totalMatches'] >= 15):
-                    emote_champ = emote_champ_discord.get(
-                        stat["championId"].capitalize(), stat["championId"]
-                    )
-                    emote = ':blue_circle:' if num <= 4 else ':red_circle:'
-                    self.observations_mauvais_joueur += (
-                        f'{emote} **{joueur.split("#")[0]}** : WR : {stat["winrate"]}% '
-                        f'({stat["totalMatches"]} parties) sur {emote_champ} \n'
-                    )
-
-    async def detection_first_time(self):
-        """Détecte les joueurs qui jouent un champion pour la première fois ou sont autofill."""
-        self.first_time = ''
-
-        dict_pos = {
-            0: 'top', 1: 'jungle', 2: 'mid', 3: 'adc', 4: 'support',
-            5: 'top', 6: 'jungle', 7: 'mid', 8: 'adc', 9: 'support'
-        }
-
-        for num, (joueur, stat) in enumerate(self.winrate_champ_joueur.items()):
-            if isinstance(stat, dict):
-                if (joueur != f'{self.riot_id.lower()}#{self.riot_tag.upper()}' and
-                        stat['totalMatches'] <= 5):
-                    emote = ':blue_circle:' if num <= 4 else ':red_circle:'
-                    emote_champ = emote_champ_discord.get(
-                        stat["championId"].capitalize(), stat["championId"]
-                    )
-                    self.first_time += (
-                        f'{emote} **{joueur.split("#")[0]}** : {stat["totalMatches"]} games '
-                        f'sur {emote_champ} \n'
-                    )
-
-            pseudo = joueur.split("#")[0]
-
-            if pseudo in self.all_role.keys():
-                emote = ':blue_circle:' if num <= 4 else ':red_circle:'
-
-                role = dict_pos[num]
-                main_role = self.role_pref[pseudo]['main_role']
-                poids_main_role = self.role_pref[pseudo]['poids_role']
-                emote_champ = emote_champ_discord.get(
-                    self.thisChampNameListe[num].capitalize(),
-                    self.thisChampNameListe[num].capitalize()
-                )
-
-                try:
-                    if self.all_role[pseudo][role]['poids'] <= 15 and self.role_count[pseudo] > 30:
-                        self.first_time += (
-                            f'{emote} **{pseudo}** {emote_champ} Autofill ({role.upper()}) : '
-                            f'Main {main_role.upper()} ({poids_main_role}%) \n'
-                        )
-                except KeyError:
-                    pass
-
-    async def detection_otp(self):
-        """Détecte les joueurs OTP (One Trick Pony)."""
-        self.otp = ''
-
-        for num, (joueur, stat) in enumerate(self.winrate_champ_joueur.items()):
-            if isinstance(stat, dict):
-                if (joueur != f'{self.riot_id.lower()}#{self.riot_tag.upper()}' and
-                        stat['totalMatches'] >= 20 and stat['poids_games'] > 70):
-                    emote_champ = emote_champ_discord.get(
-                        stat["championId"].capitalize(), stat["championId"]
-                    )
-                    emote = ':blue_circle:' if num <= 4 else ':red_circle:'
-
-                    self.otp += (
-                        f'{emote} **{joueur.split("#")[0]}** : {emote_champ} '
-                        f'{stat["poids_games"]}% pick | {stat["winrate"]}% WR \n'
-                    )
-
-    async def detection_serie_victoire(self):
-        """Détecte les joueurs en série de victoires/défaites."""
-        self.serie_victoire = ''
-
-        for i, (joueur, stats) in enumerate(self.dict_serie.items()):
-            if stats['count'] >= 5:
-                emote = ':green_circle:' if i <= 4 else ':red_circle:'
-                mot = ':white_check_mark:' if stats['mot'] == 'Victoire' else ':x:'
-                self.serie_victoire += (
-                    f'{emote} **{joueur}** {mot} {stats["count"]} consécutives \n'
-                )
-
-    async def ecart_cs_by_role(self):
-        """Génère le texte des écarts de CS significatifs par rôle."""
-        self.ecart_cs_txt = ''
-
-        for i, role in enumerate(['top', 'jgl', 'mid', 'adc', 'supp']):
-            ecart_cs_role = getattr(self, f'ecart_{role}_cs')
-
-            if ecart_cs_role > 70:
-                self.ecart_cs_txt += f':blue_circle: {role.upper()} : **{ecart_cs_role}** cs \n'
-            if ecart_cs_role < -70:
-                self.ecart_cs_txt += f':red_circle: {role.upper()} **{abs(ecart_cs_role)}** cs \n'
+        # Conserver les catégories historiques de get_observations().
+        for attr in ("observations_proplayers", "observations_smurf", "observations_mauvais_joueur",
+                     "first_time", "otp", "serie_victoire", "ecart_cs_txt"):
+            setattr(self, attr, "\n".join(observations[attr]))
+        return result
 
     async def detection_gap(self):
         """Détecte les gaps significatifs entre joueurs."""
