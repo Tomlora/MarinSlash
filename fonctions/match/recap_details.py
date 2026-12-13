@@ -10,6 +10,7 @@ from .jungle_proximity import snapshot_for_match as proximity_snapshot
 from .gold_player_views import snapshot_for_match as gold_players_snapshot, render_roles, render_players, reference_player
 
 from fonctions.gestion_bdd import lire_bdd_perso, requete_perso_bdd
+from fonctions.lol_radar import snapshot_for_match as radar_snapshot
 from fonctions.match.match_views import (
     load_match, number, fmt, make_pages, _finish, _champion_icon, tracked_team, truth,
 )
@@ -130,13 +131,27 @@ def save_recap_details(match_info):
         data["players"] = snapshot_players(match_info)
         data["jungle_proximity"] = proximity_snapshot(match_info)
         data["gold_players"] = gold_players_snapshot(match_info)
-        if not any(data.get(key) for key in ("scores", "gold", "players", "map", "jungle_proximity", "gold_players")):
+        radar = radar_snapshot(match_info)
+        if radar is not None:
+            data["radar"] = radar
+        if not any(data.values()):
             return False
         requete_perso_bdd(SCHEMA)
+        # Une réanalyse sans timeline ne doit pas effacer les mesures déjà connues.
+        # Fusion atomique pour ce compte uniquement. Un vrai zéro remplace l'ancienne valeur.
         requete_perso_bdd(
-            """INSERT INTO match_recap_details (match_id, joueur, data)
+            """INSERT INTO match_recap_details AS prev (match_id, joueur, data)
                VALUES (:match_id, :joueur, CAST(:data AS JSONB))
-               ON CONFLICT (match_id, joueur) DO UPDATE SET data = EXCLUDED.data""",
+               ON CONFLICT (match_id, joueur) DO UPDATE SET data = CASE
+                 WHEN NOT (EXCLUDED.data ? 'radar') AND prev.data ? 'radar'
+                   THEN EXCLUDED.data || jsonb_build_object('radar', prev.data->'radar')
+                 WHEN prev.data#>>'{radar,version}' = EXCLUDED.data#>>'{radar,version}'
+                   THEN jsonb_set(EXCLUDED.data, '{radar}', (EXCLUDED.data->'radar') || jsonb_build_object(
+                     'metrics', COALESCE(prev.data#>'{radar,metrics}', '{}')
+                                || jsonb_strip_nulls(EXCLUDED.data#>'{radar,metrics}'),
+                     'coverage', COALESCE(prev.data#>'{radar,coverage}', '{}')
+                                 || (EXCLUDED.data#>'{radar,coverage}')))
+                 ELSE EXCLUDED.data END""",
             {"match_id": match_info.last_match, "joueur": int(match_info.id_compte),
              "data": json.dumps(data, ensure_ascii=False, allow_nan=False)},
         )
