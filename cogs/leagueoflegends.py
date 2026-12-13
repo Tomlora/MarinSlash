@@ -1041,7 +1041,7 @@ class LeagueofLegends(Extension):
         embed.set_image(url='attachment://resume.png')
 
         embed.set_footer(text=f'by Tomlora - Match {str(match_info.last_match)}')
-        add_recap_analysis(embed, objectives, lobby, match_info.observations.strip())
+        add_recap_analysis(embed, objectives, lobby, match_info.observations, match_info.observations2)
 
         match_info.sauvegarde_embed(embed)
 

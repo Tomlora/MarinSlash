@@ -121,6 +121,44 @@ def test_no_jungle_before_analysis_then_early_attempts_only(bot, match):
     assert "**MID** (**10/10** tentatives)" in line and len(line.replace("*", "")) <= 48
 
 
+@pytest.mark.parametrize("sides", ["both", "ally", "none"])
+def test_legacy_jungle_insight_only_keeps_sides_missing_from_lobby(bot, match, sides):
+    if sides in ("both", "ally"):
+        match.ally_ganks = events(bot, "top mid mid mid mid")
+    if sides == "both":
+        match.enemy_ganks = events(bot, "mid bot top top mid mid mid bot")
+    ally = "🔵 Jungle alliée : appui **MID** (**4/5** tentatives)"
+    enemy = "🔴 Jungle ennemie : appui **MID** (**4/8** tentatives)"
+    other = ":green_circle: Tu as réussi **3** ganks dans les 10 premières minutes."
+    legacy = f"🗺️ {ally} · {enemy}"
+    embed = interactions.Embed(title="Match")
+    render(bot, match, embed, f"{other}\n{legacy}")
+    full_text = "\n".join(f.value for f in embed.fields)
+    assert full_text.count(ally) == full_text.count(enemy) == 1
+    expected = {"both": other, "ally": f"{other}\n🗺️ {enemy}", "none": f"{other}\n{legacy}"}
+    assert [f.value for f in embed.fields if f.name == "Insights"] == [expected[sides]]
+
+
+def test_only_duplicate_insight_leaves_no_empty_field(bot, match):
+    match.enemy_ganks = events(bot, "bot bot")
+    embed = interactions.Embed(title="Match")
+    render(bot, match, embed, "🗺️ 🔴 Jungle ennemie : appui **BOT** (**2/2** tentatives)")
+    assert [f.name for f in embed.fields] == ["🔍 Analyse lobby"]
+    assert embed.fields[0].value.count("Jungle ennemie") == 1
+
+
+def test_legacy_split_in_middle_of_jungle_line_preserves_other_insights(bot, match):
+    match.ally_ganks = events(bot, "top top")
+    roles = asyncio.run(match.get_lobby_analysis())
+    embed = interactions.Embed(title="Match")
+    before = ("**Vision** " + "x" * 85 + "\n") * 10
+    after = "🏆 **MVP** de la partie!"
+    text = before + "🗺️ 🔵 Jungle alliée : appui **TOP** (**2/2** tentatives)\n" + after
+    bot.fields.add_recap_analysis(embed, (None, None), roles, text[:1000], text[1000:])
+    assert embed.fields[0].value.count("Jungle alliée") == 1
+    assert "\n".join(f.value for f in embed.fields if f.name.startswith("Insights")) == before + after
+
+
 def test_missing_role_does_not_invent_a_duel_and_missing_icon_keeps_detection(bot, match):
     match.thisPositionListe[0] = match.thisPositionListe[6] = ""
     match.thisMinionListe[6] += 90

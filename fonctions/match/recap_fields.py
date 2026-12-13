@@ -66,7 +66,24 @@ def _fields(title, chunks, budget, slots):
     return fields, budget, slots - len(fields)
 
 
-def add_recap_analysis(embed, objectives, roles, insights):
+def _insight_lines(text, roles):
+    """L'ancien récap peut réunir les deux appuis sur une seule ligne d'Insights."""
+    marker = "🗺️ "
+    shown = tuple(
+        line.removeprefix(marker).partition(" : ")[0] + " : appui "
+        for role in roles for line in role.jungle.splitlines()
+    )
+    for line in text.splitlines():
+        if not shown or not line.startswith(marker):
+            yield line
+            continue
+        parts = line.removeprefix(marker).split(" · ")
+        remaining = [part for part in parts if not part.startswith(shown)]
+        if remaining:
+            yield marker + " · ".join(remaining)
+
+
+def add_recap_analysis(embed, objectives, roles, insights, insights2=""):
     """Réserver les records, objectifs et Insights avant d'insérer le lobby."""
     data = embed.to_dict()
     existing = data.get("fields", [])
@@ -85,7 +102,9 @@ def add_recap_analysis(embed, objectives, roles, insights):
         lines = [line.removeprefix("- ").strip() for line in text.splitlines() if line.strip()]
         goals, budget, slots = _fields(title.strip(), _pack(lines, " · "), budget, slots)
 
-    highlights, budget, slots = _fields("Insights", _pack(insights.splitlines()), budget, slots)
+    # L'ancien module d'appui peut couper au milieu d'une ligne à 1 000 caractères.
+    lines = _insight_lines((insights + insights2).strip(), roles if minimum else ())
+    highlights, budget, slots = _fields("Insights", _pack(lines), budget, slots)
     budget += sum(_size(name) + _size(value) for name, value in minimum)
     slots += len(minimum)
 
