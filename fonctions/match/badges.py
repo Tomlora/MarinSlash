@@ -139,12 +139,8 @@ class BadgesMixin:
         self._add_multikill_badges(txt_sql, add_sql)
         self._add_stat_badges(txt_sql, add_sql, settings)
 
-        # Gestion de la longueur
-        if len(self.observations) > 1000:
-            self.observations2 = self.observations[1000:]
-            self.observations = self.observations[:1000]
-        else:
-            self.observations2 = ''
+        # Le récap découpe par ligne après l'ajout du badge MVP / ACE.
+        self.observations2 = ''
 
         # Insertion en BDD
         requete_perso_bdd(

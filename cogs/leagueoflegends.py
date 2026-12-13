@@ -54,6 +54,7 @@ from fonctions.match.records_display import RecordsCollector, records_check3
 from fonctions.match.records_ui import add_featured_records, make_open_button, save_record_snapshot, load_record_snapshot
 from fonctions.match.records_preferences import load_account_preferences, filter_records
 from fonctions.match.match_views import make_match_buttons, load_match
+from fonctions.match.recap_fields import add_recap_analysis
 
 from utils.lol import label_rank, label_tier, dict_rankid
 from fonctions.channels_discord import chan_discord, rgb_to_discord
@@ -83,33 +84,6 @@ TEAMFIGHT_RECORD_KEYS = [
     'tf_duels_won',
     'tf_skirmishes',
 ]
-
-
-def _split_field_by_lines(text: str, max_len: int = 1024) -> list[str]:
-        """
-        Découpe un texte en chunks de max_len caractères max,
-        en coupant uniquement entre les lignes (jamais au milieu).
-        Retourne une liste de strings prêts pour embed.add_field().
-        """
-        if len(text) <= max_len:
-            return [text]
-
-        chunks = []
-        current = ''
-
-        for line in text.split('\n'):
-            # +1 pour le \\n qu'on va rajouter
-            if current and len(current) + len(line) + 1 > max_len:
-                chunks.append(current.strip())
-                current = ''
-            if current:
-                current += '\n'
-            current += line
-
-        if current.strip():
-            chunks.append(current.strip())
-
-        return chunks if chunks else [text[:max_len]]
 
 
 def _max_numeric(current, candidate):
@@ -1048,45 +1022,12 @@ class LeagueofLegends(Extension):
             if match_saved:
                 records_button = make_match_buttons(match_info.last_match, id_compte, records_button)
 
-            # === DÉTECTIONS + OBJECTIFS (uniquement ranked/flex) ===
+            objectives = (None, None)
+            lobby = []
             if match_info.thisQ in ['RANKED', 'FLEX']:
-                # Objectifs personnels (condensés sur une ligne)
                 await match_info.traitement_objectif()
-                name_obj, txt_obj = await match_info.show_objectifs()
-
-                if name_obj is not None and txt_obj is not None:
-                    objectifs_compact = txt_obj.replace('\n', ' · ').replace('- ', '').strip()
-                    if objectifs_compact.endswith(' · '):
-                        objectifs_compact = objectifs_compact[:-3]
-                    embed.add_field(name=name_obj, value=objectifs_compact, inline=False)
-
-                # Analyse lobby (toutes détections fusionnées)
-                lobby_text = await match_info.get_lobby_analysis()
-                if lobby_text:
-                    lobby_chunks = _split_field_by_lines(lobby_text, max_len=1024)
-                    for idx, chunk in enumerate(lobby_chunks):
-                        try:
-                            name = '🔍 Analyse lobby' if idx == 0 else f'🔍 Analyse lobby ({idx + 1})'
-                            embed.add_field(name=name, value=chunk, inline=False)
-                        except ValueError:
-                            name = '🔍 Analyse lobby' if idx == 0 else f'🔍 Analyse lobby ({idx + 1})'
-                            embed.add_field(name=name, value=chunk[:1000], inline=False)
-                            
-
-            # === INSIGHTS (fusionnés en 1 seul field, split si > 1024) ===
-            all_insights = ''
-            if match_info.observations:
-                all_insights += match_info.observations.strip()
-            if getattr(match_info, 'observations2', ''):
-                if all_insights:
-                    all_insights += '\n'
-                all_insights += match_info.observations2.strip()
-
-            if all_insights:
-                insight_chunks = _split_field_by_lines(all_insights, max_len=1024)
-                for idx, chunk in enumerate(insight_chunks):
-                    name = 'Insights' if idx == 0 else f'Insights ({idx + 1})'
-                    embed.add_field(name=name, value=chunk, inline=False)
+                objectives = await match_info.show_objectifs()
+                lobby = await match_info.get_lobby_analysis()
 
             # === IMAGE DE RÉSUMÉ ===
             embed = await match_info.resume_general(image_path, embed, difLP)
@@ -1100,6 +1041,7 @@ class LeagueofLegends(Extension):
         embed.set_image(url='attachment://resume.png')
 
         embed.set_footer(text=f'by Tomlora - Match {str(match_info.last_match)}')
+        add_recap_analysis(embed, objectives, lobby, match_info.observations.strip())
 
         match_info.sauvegarde_embed(embed)
 
