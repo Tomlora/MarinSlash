@@ -3,6 +3,7 @@ import json
 import logging
 import math
 from io import BytesIO
+from pathlib import Path
 
 log = logging.getLogger(__name__)
 VERSION = 1
@@ -23,7 +24,7 @@ def number(value):
     try:
         value = float(value)
         return value if math.isfinite(value) and value >= 0 else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -85,7 +86,8 @@ def build_snapshot(detail, timeline, puuid):
     if isinstance(fbk, bool) and isinstance(fba, bool):
         metrics["fb"] = 100.0 if fbk or fba else 0.0
 
-    frames = timeline.get("info", {}).get("frames", []) if isinstance(timeline, dict) else []
+    frames = timeline.get("info", {}).get("frames", []) if isinstance(timeline, dict) else timeline
+    frames = [f for f in frames if isinstance(f, dict)] if isinstance(frames, list) else []
     # Require a continuous prefix through 15:00 before interpreting absence of kills as zero.
     stamps = sorted({number(f.get("timestamp")) for f in frames} - {None})
     end = next((t for t in stamps if t >= 900000), None)
@@ -97,7 +99,7 @@ def build_snapshot(detail, timeline, puuid):
     if complete:
         seen, ka, tk = set(), 0, 0
         for frame in frames:
-            for event in frame.get("events", []):
+            for event in frame.get("events") or []:
                 stamp = number(event.get("timestamp"))
                 if event.get("type") != "CHAMPION_KILL" or stamp is None or stamp > 900000:
                     continue
@@ -126,12 +128,15 @@ def build_snapshot(detail, timeline, puuid):
                 if xy is not None and other is not None:
                     valid += 1
                     near += math.dist(xy, other) <= 2000
-        coverage[key] = {"near": near, "valid": valid}
-        metrics[key] = 100 * near / valid if valid else None
+        if valid:
+            coverage[key] = {"near": near, "valid": valid}
+            metrics[key] = 100 * near / valid
     return {"version": VERSION, "role": role(p), "metrics": metrics, "coverage": coverage}
 
 
 def snapshot_for_match(match):
+    if getattr(match, "thisQ", None) != "RANKED":
+        return None
     try:
         return build_snapshot(getattr(match, "match_detail", None),
                               getattr(match, "data_timeline", {}), getattr(match, "puuid", None))
@@ -146,7 +151,7 @@ def historical_proximity(snapshot, pid):
     team = snapshot.get("tracked_team")
     if snapshot.get("version") != 1 or team not in (100, 200):
         return result
-    players = [p for p in snapshot.get("players") or [] if p.get("team") == team]
+    players = [p for p in snapshot.get("players") or [] if isinstance(p, dict) and p.get("team") == team]
     adc_count = sum(p.get("role") == "ADC" for p in players)
     for player in players:
         own = object_data(player.get("own"))
@@ -164,7 +169,7 @@ def historical_kp15(match, deaths, pid, ka15):
     if ka15 is None or not isinstance(deaths, list) or pid not in range(1, 11):
         return None
     allies = range(1, 6) if pid <= 5 else range(6, 11)
-    kills = [event for event in deaths if event.get("killer") in allies]
+    kills = [event for event in deaths if isinstance(event, dict) and event.get("killer") in allies]
     if len(kills) != number(match.get("team_kills")):
         return None
     stamps = [number(event.get("t")) for event in kills]
@@ -183,11 +188,13 @@ def match_metrics(match, details, events=None, first_blood=None):
         result["kp"] = 100 * (k + a) / team if team else None
     # Legacy time is mm.ss, not decimal minutes; vision_min used that encoded value.
     encoded, vision = number(match.get("time")), number(match.get("vision_score"))
-    if encoded is not None and vision is not None:
+    duration = None
+    if encoded is not None:
         minutes = int(encoded)
         seconds = round((encoded - minutes) * 100)
-        duration = minutes * 60 + seconds
-        if 0 <= seconds < 60 and duration > 0:
+        if 0 <= seconds < 60:
+            duration = minutes * 60 + seconds
+        if duration and vision is not None:
             result["vspm"] = vision * 60 / duration
     result["fb"] = 100 * first_blood if isinstance(first_blood, bool) else None
     pid_index = number(match.get("id_participant"))
@@ -195,12 +202,13 @@ def match_metrics(match, details, events=None, first_blood=None):
     if pid is not None:
         result.update(historical_proximity(object_data(details.get("jungle_proximity")), pid))
     events = object_data(events)
-    if encoded is not None and encoded >= 15 and k is not None and a is not None:
+    if duration is not None and duration >= 900 and k is not None and a is not None:
         # The saved event clock is rounded to the second. At 15:00 the side
         # of the cutoff is ambiguous. Also reject incomplete player histories.
         if k + a == 0:
             result["ka15"] = 0
-        elif events.get("total") == k + a and events.get("boundary") is False:
+        elif (events.get("total") == k + a and events.get("boundary") is False
+              and events.get("kills", k) == k):
             result["ka15"] = number(events.get("early"))
     saved = object_data(details.get("radar"))
     if saved.get("version") == VERSION:
@@ -253,12 +261,17 @@ def radar_query(riot_id, riot_tag, guild_id, season, role_filter=None,
         # CHAMPION_KILL contains only the tracked player's takedowns in this
         # account-scoped table. Their own deaths are stored as DEATHS.
         ctes += """, takedowns AS (
-            SELECT DISTINCT e.match_id, e.riot_id, e.timestamp, e."killerId", e."victimId"
+            SELECT DISTINCT e.match_id, e.riot_id, e.timestamp, e."killerId", e."victimId", m.id_participant
             FROM data_timeline_events e JOIN selected m ON e.match_id = m.match_id AND e.riot_id = m.joueur
             WHERE e.type = 'CHAMPION_KILL' AND e."killerId" BETWEEN 1 AND 10
               AND e."victimId" BETWEEN 1 AND 10 AND e.timestamp >= 0
+              AND m.id_participant BETWEEN 0 AND 9
+              AND (e."killerId" <= 5) = (m.id_participant < 5)
+              AND (e."victimId" <= 5) <> (m.id_participant < 5)
         ), event_counts AS (
-            SELECT match_id, riot_id, count(*) AS total, count(*) FILTER (WHERE timestamp < 15) AS early,
+            SELECT match_id, riot_id, count(*) AS total,
+                   count(*) FILTER (WHERE "killerId" = id_participant + 1) AS kills,
+                   count(*) FILTER (WHERE timestamp < 15) AS early,
                    bool_or(timestamp = 15) AS boundary FROM takedowns GROUP BY match_id, riot_id
         )"""
         join += " LEFT JOIN event_counts e ON e.match_id = m.match_id AND e.riot_id = m.joueur"
@@ -276,14 +289,15 @@ def radar_query(riot_id, riot_tag, guild_id, season, role_filter=None,
         join += " LEFT JOIN fb_scores f ON f.match_id = m.match_id"
         first_blood = "f.participated"
     sql = f"""WITH deduplicated AS (
-        SELECT m.*, ROW_NUMBER() OVER (PARTITION BY m.match_id ORDER BY m.datetime DESC NULLS LAST, m.id DESC) AS rn
+        SELECT m.match_id, m.joueur, m.season, m.mode, m.id_participant, m.kills, m.assists,
+               m.deaths, m.team_kills, m.vision_score, m.time,
+               ROW_NUMBER() OVER (PARTITION BY m.match_id ORDER BY m.datetime DESC NULLS LAST, m.id DESC) AS rn
         FROM matchs m JOIN tracker t ON t.id_compte = m.joueur
         WHERE {' AND '.join(filters)}
     ), selected AS (
         SELECT * FROM deduplicated WHERE rn = 1
     ){ctes} SELECT to_jsonb(m) AS match, {details} AS details, {events} AS events,
-                   {first_blood} AS first_blood FROM selected m {join}
-      ORDER BY m.datetime DESC NULLS LAST, m.id DESC"""
+                   {first_blood} AS first_blood FROM selected m {join}"""
     return sql, params
 
 
@@ -315,88 +329,137 @@ def load_radar(riot_id, riot_tag, guild_id, season, role_filter=None, champion=N
 
 
 def render_radar(data, title, subtitle):
-    """Pillow : rendu concurrent en mémoire, sans pyplot ni fichier partagé."""
+    """PNG en mémoire, avec un tableau compact si le radar a moins de trois axes."""
     from PIL import Image, ImageDraw, ImageFont
-    image = Image.new("RGB", (1400, 980), "#080d26")
-    draw = ImageDraw.Draw(image)
-    def font(size):
-        for name in ("DejaVuSans.ttf", "C:/Windows/Fonts/arial.ttf"):
-            try:
-                return ImageFont.truetype(name, size)
-            except OSError:
-                pass
-        return ImageFont.load_default()
-    white, muted, cyan = "#eef3ff", "#a2b2cc", "#22e6ef"
-    draw.text((48, 30), title[:65], font=font(34), fill=white)
-    draw.text((48, 82), subtitle[:110], font=font(20), fill=muted)
-    current_label, previous_label = f"Saison {data['season']}", f"Saison {data['previous_season']}"
-    draw.text((48, 119), f"{current_label} : {data['games']} parties   •   {previous_label} : {data['previous_games']} parties", font=font(20), fill=muted)
+
     axes = [axis for axis in AXES if data["current"][axis[0]]["n"] or data["previous"][axis[0]]["n"]]
+    missing = [axis[1] for axis in AXES if axis not in axes]
     show_chart = len(axes) >= 3
-    cx, cy, radius = 400, 480, 255
-    def point(i, value):
+    compare = data["previous_games"] > 0
+    width, height = (1400, 980) if show_chart else (1120, 350 + max(1, len(axes)) * 72)
+    image = Image.new("RGB", (width, height), "#080d26")
+    draw = ImageDraw.Draw(image)
+    white, muted, cyan, grid = "#eef3ff", "#a2b2cc", "#22e6ef", "#34405c"
+    fonts = Path(__file__).resolve().parents[1] / "utils" / "font"
+
+    def font(size, bold=False):
+        name = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
+        return ImageFont.truetype(str(fonts / name), size)
+
+    heading, normal, small, note = font(22, True), font(22), font(16), font(18)
+    seasons = [("current", data["season"], data["games"], cyan)]
+    if compare:
+        seasons.append(("previous", data["previous_season"], data["previous_games"], white))
+
+    def header(text, y, face, color):
+        text = " ".join(text[:110].split())
+        if draw.textlength(text, font=face) > width - 530:
+            while text and draw.textlength(text + "…", font=face) > width - 530:
+                text = text[:-1]
+            text += "…"
+        draw.text((48, y), text, font=face, fill=color, anchor="lm")
+
+    header(title, 55, font(36, True), white)
+    header(subtitle, 100, normal, muted)
+    for i, (_, season, games, color) in enumerate(seasons):
+        x, y = width - 426, 55 + i * 44 if compare else 76
+        for offset in range(0, 54, 18) if i else (0,):
+            draw.line((x + offset, y, x + offset + (10 if i else 46), y), fill=color, width=4)
+        label = f"Saison {season}  ·  {games} partie{'s' if games > 1 else ''}"
+        draw.text((x + 68, y), label, font=normal, fill=color, anchor="lm")
+    draw.line((48, 140, width - 48, 140), fill=grid, width=2)
+
+    if show_chart:
+        _draw_chart(image, draw, axes, data, normal, small, white, cyan, muted, grid)
+
+    table_x = 820 if show_chart else 48
+    columns = [(width - 48 - 170 * (len(seasons) - i - 1), name, season, color)
+               for i, (name, season, _, color) in enumerate(seasons)]
+    if axes:
+        draw.text((table_x, 183), "MOYENNES", font=note, fill=muted, anchor="lm")
+        for x, _, season, color in columns:
+            draw.text((x, 183), f"Saison {season}", font=heading, fill=color, anchor="rm")
+    else:
+        draw.text((table_x, 198), "Aucune mesure disponible avec ces filtres.", font=normal, fill=white)
+
+    descriptions = {
+        "kda": "Kills et assists par mort", "kp": "Participation aux kills",
+        "vspm": "Vision par minute", "fb": "Premier sang ou assist",
+        "ka15": "Kills et assists à 15 min", "kp15": "Participation à 15 min",
+        "prox_adc": "Près de l’ADC allié", "prox_jg": "Près du jungler allié",
+    }
+    for i, (key, label, _, unit) in enumerate(axes):
+        y = 212 + i * 72
+        draw.line((table_x, y, width - 48, y), fill=grid)
+        draw.text((table_x, y + 24), label, font=heading, fill=white, anchor="lm")
+        draw.text((table_x, y + 51), descriptions[key], font=small, fill=muted, anchor="lm")
+        for x, name, _, color in columns:
+            item = data[name][key]
+            if item["value"] is None:
+                draw.text((x, y + 35), "—", font=normal, fill=muted, anchor="rm")
+            else:
+                draw.text((x, y + 24), f"{item['value']:.2f}{unit}", font=normal, fill=color, anchor="rm")
+                draw.text((x, y + 51), f"n={item['n']}", font=small, fill=muted, anchor="rm")
+
+    footer = 819 if show_chart else height - 122
+    draw.line((48, footer, width - 48, footer), fill=grid, width=2)
+    lines = ["n indique le nombre de parties retenues pour chaque moyenne."]
+    if compare:
+        lines[0] += " Un tiret indique une valeur indisponible."
+    if show_chart:
+        lines.append("Échelle de 0 à 100  ·  Plafonds de 10 pour KDA et K+A@15, de 4 pour VSPM et de 100 % pour les autres axes.")
+    if missing:
+        lines.append("Sans mesure  ·  " + ", ".join(missing))
+    else:
+        lines.append("La proximité est mesurée entre 2 et 14 minutes, à 2 000 unités ou moins.")
+    for i, line in enumerate(lines):
+        draw.text((48, footer + 28 + i * 37), line, font=note, fill=muted)
+    output = BytesIO()
+    image.save(output, format="PNG")
+    return output.getvalue()
+
+
+def _draw_chart(image, draw, axes, data, normal, small, white, cyan, muted, grid):
+    from PIL import Image, ImageDraw
+
+    cx, cy, radius = 405, 480, 246
+
+    def point(i, value, pad_x=0, pad_y=0):
         angle = -math.pi / 2 + i * math.tau / len(axes)
-        return cx + math.cos(angle) * radius * value / 100, cy + math.sin(angle) * radius * value / 100
-    for level in (20, 40, 60, 80, 100) if show_chart else ():
-        draw.ellipse((cx-radius*level/100, cy-radius*level/100, cx+radius*level/100, cy+radius*level/100), outline="#34405c", width=2)
-        draw.text((cx+5, cy-radius*level/100+3), str(level), fill=muted, font=font(13))
-    for i, (_, label, _, _) in enumerate(axes if show_chart else []):
-        draw.line(((cx, cy), point(i, 100)), fill="#34405c", width=2)
-        draw.text(point(i, 120), label, font=font(24), fill=white, anchor="mm")
+        return (cx + math.cos(angle) * (radius * value / 100 + pad_x),
+                cy + math.sin(angle) * (radius * value / 100 + pad_y))
+
+    for level in (20, 40, 60, 80, 100):
+        r = radius * level / 100
+        draw.ellipse((cx-r, cy-r, cx+r, cy+r), outline=grid, width=2)
+        draw.text((cx+5, cy-r+3), str(level), fill=muted, font=small)
+    for i, (_, label, _, _) in enumerate(axes):
+        draw.line(((cx, cy), point(i, 100)), fill=grid, width=2)
+        draw.text(point(i, 100, 74, 44), label, font=normal, fill=white, anchor="mm")
+
     def polygon(series, color, dashed=False):
         points = [point(i, series[key]["score"]) if series[key]["score"] is not None else None
                   for i, (key, *_) in enumerate(axes)]
-        if not dashed and all(p is not None for p in points):
+        if not dashed and None not in points:
             overlay = Image.new("RGBA", image.size)
             ImageDraw.Draw(overlay).polygon(points, fill=(34, 230, 239, 55))
             image.paste(overlay, (0, 0), overlay)
+        # Laisser une interruption de part et d'autre d'une mesure absente.
         for a, b in zip(points, points[1:] + points[:1]):
             if a is None or b is None:
                 continue
             if dashed:
-                length = math.dist(a, b)
-                for step in range(0, max(1, int(length)), 16):
-                    start, end = step / max(1, length), min(1, (step+8)/max(1, length))
-                    draw.line([(a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t) for t in (start, end)], fill=color, width=3)
+                length = max(1, math.dist(a, b))
+                for step in range(0, int(length), 16):
+                    start, end = step / length, min(1, (step + 8) / length)
+                    draw.line([(a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t)
+                               for t in (start, end)], fill=color, width=3)
             else:
                 draw.line((a, b), fill=color, width=5)
         for p in points:
             if p is not None:
-                draw.ellipse((p[0]-4, p[1]-4, p[0]+4, p[1]+4), fill=color)
-    if show_chart:
-        polygon(data["current"], cyan)
+                draw.ellipse((p[0]-5, p[1]-5, p[0]+5, p[1]+5), fill=color)
+
+    polygon(data["current"], cyan)
+    if data["previous_games"]:
         polygon(data["previous"], white, True)
-    table_x = 820 if show_chart else 48
-    draw.text((table_x, 211), "VALEURS MOYENNES" if axes else "Aucune mesure disponible avec ces filtres.", font=font(23), fill=white)
-    columns = [(table_x + 180, "current", cyan)]
-    if data["previous_games"]:
-        columns.append((table_x + 360, "previous", white))
-    for x, name, color in columns:
-        if axes:
-            draw.text((x, 257), current_label if name == "current" else previous_label, font=font(18), fill=color)
-    for i, (key, label, cap, unit) in enumerate(axes):
-        y = 300 + i * 53
-        draw.text((table_x, y), label, font=font(21), fill=white)
-        for x, name, color in columns:
-            item = data[name][key]
-            value = "—" if item["value"] is None else f"{item['value']:.2f}{unit}"
-            draw.text((x, y), value, font=font(18), fill=color)
-            if item["n"]:
-                draw.text((x, y+23), f"n={item['n']}", font=font(14), fill=muted)
-    legend = f"Cyan · {current_label}"
-    if data["previous_games"]:
-        legend += f"     {'Pointillés' if show_chart else 'Blanc'} · {previous_label}"
-    draw.text((48, 820), legend, font=font(21), fill=white)
-    missing = [axis[1] for axis in AXES if axis not in axes]
-    lines = ["Chaque moyenne porte sur les n parties renseignées. Un tiret indique une saison sans mesure."]
-    if show_chart:
-        lines.append("Échelle 0–100 selon le plafond de chaque axe · KDA et K+A@15  10  •  VSPM  4  •  Autres  100 %")
-    if missing:
-        lines.append("Sans mesure applicable sur les deux saisons · " + ", ".join(missing))
-    else:
-        lines.append("Proximité entre 2 et 14 minutes, à 2 000 unités ou moins.")
-    for i, line in enumerate(lines):
-        draw.text((48, 866+i*28), line, font=font(17), fill=muted)
-    output = BytesIO()
-    image.save(output, format="PNG")
-    return output.getvalue()

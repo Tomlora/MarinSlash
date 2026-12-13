@@ -17,14 +17,14 @@ def build_radar(riot_id, riot_tag, guild_id, saison, role, champion):
     if not data["games"]:
         return None
     title = f"{riot_id}#{data['tag']}"
-    subtitle = " • ".join(str(v) for v in ("RANKED", role or "Tous rôles", champion,
-                                            f"Saison {data['season']}") if v)
+    subtitle = "  ·  ".join(v for v in ("RANKED", role or "Tous rôles", champion) if v)
     return render_radar(data, title, subtitle)
 
 
 class LolRadar(Extension):
     @slash_command(
         name="lol_radar", description="Radar des statistiques d'un compte LoL suivi",
+        contexts=[interactions.ContextType.GUILD],
         options=[
             SlashCommandOption(name="riot_id", description="Pseudo LoL du compte suivi",
                                type=interactions.OptionType.STRING, required=True, autocomplete=True),
