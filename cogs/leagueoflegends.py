@@ -1,6 +1,7 @@
 from pathlib import Path
 import logging
 from fonctions.match_worker import run_match_job, fetch_rows
+from fonctions import lol_daily
 import sys
 import aiohttp
 import pandas as pd
@@ -51,7 +52,7 @@ from fonctions.match.riot_api import (
 from fonctions.match.records import top_records, get_id_account_bdd, get_stat_null_rules
 
 from fonctions.match.records_display import RecordsCollector, records_check3
-from fonctions.match.records_ui import add_featured_records, make_open_button, save_record_snapshot, load_record_snapshot
+from fonctions.match.records_ui import _champion_icon, add_featured_records, make_open_button, save_record_snapshot, load_record_snapshot
 from fonctions.match.records_preferences import load_account_preferences, filter_records
 from fonctions.match.match_views import make_match_buttons, load_match
 from fonctions.match.recap_fields import add_recap_analysis
@@ -1549,6 +1550,7 @@ class LeagueofLegends(Extension):
                 totaldef = 0
                 totalgames = 0
                 scores_joueurs = {}
+                daily_players = {}
 
                 for key in joueur:
                     wins = int(suivi[key]['wins_jour'])
@@ -1619,7 +1621,7 @@ class LeagueofLegends(Extension):
 
                     # Barre chronologique depuis matchs
                     df_games = (await asyncio.to_thread(lire_bdd_perso, '''
-                        SELECT victoire FROM matchs
+                        SELECT victoire, NOW() AS fin_bilan FROM matchs
                         WHERE joueur = :id_compte
                         AND mode IN ('RANKED')
                         AND datetime >= NOW() - INTERVAL '24 hours'
@@ -1627,6 +1629,8 @@ class LeagueofLegends(Extension):
                     ''', params={'id_compte': key}, index_col=None)).T
 
                     if not df_games.empty:
+                        if nb_games_jour > 0:
+                            daily_players[key] = (df_games['fin_bilan'].iloc[0], difLP_display)
                         MAX_BAR = 20
                         games = df_games['victoire'].tolist()[-MAX_BAR:]
                         bar = "".join("🟩" if v else "🟥" for v in games)
@@ -1712,10 +1716,11 @@ class LeagueofLegends(Extension):
                    f"{best_game_line}"
                 )
 
+                menu = lol_daily.player_menu(suivi, daily_players, dict_rankid)
                 attempts = 0
                 while attempts < 5:
                     try:
-                        await channel_tracklol.send(embeds=embed)
+                        await channel_tracklol.send(embeds=embed, components=menu)
                         break
                     except Exception:
                         attempts += 1
@@ -1735,6 +1740,10 @@ class LeagueofLegends(Extension):
                         VALUES (:index, :wins, :losses, :LP, :tier, :rank, :classement_euw, :datetime, :saison)
                         ON CONFLICT (index, datetime, saison) DO NOTHING
                     ''', df_journalier.to_dict(orient='records')))
+
+    @interactions.component_callback(lol_daily.MENU_ID)
+    async def daily_player(self, ctx: interactions.ComponentContext):
+        await lol_daily.show_player(ctx, _champion_icon)
 
     @Task.create(TimeTrigger(hour=6))
     async def lolsuivi(self):
