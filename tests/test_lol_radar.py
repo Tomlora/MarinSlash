@@ -189,7 +189,7 @@ def test_omitted_options_resolve_in_guild_and_use_bot_season(monkeypatch, tags):
         assert params["tag"] == "TAG" and params["season"] == 17 and params["previous_season"] == 16
         return pd.DataFrame()
     monkeypatch.setitem(sys.modules, "fonctions.gestion_bdd", types.SimpleNamespace(lire_bdd_perso=read))
-    monkeypatch.setitem(sys.modules, "utils.params", types.SimpleNamespace(saison=17))
+    monkeypatch.setattr("fonctions.lol_season.current_season", lambda: 17)
     if len(tags) == 1:
         data = radar.load_radar("Ali ce", None, 123, None)
         assert (data["tag"], data["season"]) == ("TAG", 17)
@@ -394,7 +394,7 @@ def test_postgres_resave_then_registered_command_with_only_riot_id(database, mon
     for axis in ("ka15", "kp15", "prox_adc", "prox_jg"):
         assert data["current"][axis] == initial[axis]
 
-    monkeypatch.setitem(sys.modules, "utils.params", types.SimpleNamespace(saison=16))
+    monkeypatch.setattr("fonctions.lol_season.current_season", lambda: 16)
     monkeypatch.setitem(sys.modules, "fonctions.autocomplete", types.SimpleNamespace(autocomplete_riotid=AsyncMock()))
     monkeypatch.delitem(sys.modules, "cogs.lol_radar", raising=False)
     bot = interactions.Client()

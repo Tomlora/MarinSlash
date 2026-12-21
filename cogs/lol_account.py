@@ -1,3 +1,4 @@
+import re
 import asyncio
 import sys
 import aiohttp
@@ -5,7 +6,7 @@ import pandas as pd
 import warnings
 import interactions
 from interactions import SlashCommandOption, Extension, SlashContext, slash_command
-from utils.params import saison
+from fonctions.lol_season import resolve_season, season_activity
 from fonctions.channels_discord import verif_module
 from fonctions.permissions import isOwner_slash
 import traceback
@@ -63,7 +64,7 @@ class LolAccount(Extension):
                 me = await get_summoner_by_riot_id(session, riot_id, riot_tag)
                 puuid = me['puuid']
                 # info_account = await get_summonerinfo_by_puuid(puuid, session)
-                if lire_bdd_perso(f'''select * from tracker where puuid = '{puuid}' ''').empty:
+                if lire_bdd_perso('SELECT * FROM tracker WHERE puuid = :puuid', params={'puuid': puuid}).empty:
                     requete_perso_bdd(f'''
                                     INSERT INTO tracker(index, id, discord, server_id, puuid, riot_id, riot_tagline, id_league) VALUES (:riot_id, :id, :discord, :guilde, :puuid, :riot_id, :riot_tagline, :id_league); 
                                     ''',
@@ -76,14 +77,21 @@ class LolAccount(Extension):
                                     'riot_tagline' : riot_tag,
                                     'id_league' : 0})
                     
-                    requete_perso_bdd(f'''
-                                    INSERT INTO suivi_s{saison}(
-                                    index, wins, losses, "LP", tier, rank, serie, wins_jour, losses_jour, "LP_jour", tier_jour, rank_jour)
-                                    VALUES ( (SELECT id_compte from tracker where riot_id = '{riot_id}' and riot_tagline = '{riot_tag}' and server_id = {int(ctx.guild.id)} ), 0, 0, 0, 'Non-classe', 0, 0, 0, 0, 0, 'Non-classe', 0);
-                                                        
-                                    INSERT INTO ranked_aram_s{saison}(
-                                    index, wins, losses, lp, games, k, d, a, activation, rank, serie, wins_jour, losses_jour, lp_jour, rank_jour)
-                                    VALUES ( (SELECT id_compte from tracker where riot_id = '{riot_id}' and riot_tagline = '{riot_tag}' and server_id = {int(ctx.guild.id)}), 0, 0, 0, 0, 0, 0, 0, True, 'IRON', 0, 0, 0, 0, 'IRON'); ''')
+                    async with season_activity():
+                        saison = await resolve_season()
+                        requete_perso_bdd(f"""
+                            INSERT INTO suivi_s{saison}(
+                                "index", wins, losses, "LP", tier, rank, serie,
+                                wins_jour, losses_jour, "LP_jour", tier_jour, rank_jour)
+                            SELECT id_compte, 0, 0, 0, 'Non-classe', '0', 0, 0, 0, 0, 'Non-classe', '0'
+                            FROM tracker WHERE puuid = :puuid AND server_id = :server_id;
+
+                            INSERT INTO ranked_aram_s{saison}(
+                                "index", wins, losses, lp, games, k, d, a, activation,
+                                rank, serie, wins_jour, losses_jour, lp_jour, rank_jour)
+                            SELECT id_compte, 0, 0, 0, 0, 0, 0, 0, true, 'IRON', 0, 0, 0, 0, 'IRON'
+                            FROM tracker WHERE puuid = :puuid AND server_id = :server_id
+                        """, {"puuid": puuid, "server_id": int(ctx.guild.id)})
 
                     await ctx.send(f"{riot_id} #{riot_tag} a été ajouté avec succès au live-feed!")
                     await session.close()
@@ -232,8 +240,10 @@ class LolAccount(Extension):
                     await ctx.send('Joueur introuvable')
             
             if ranked_aram != None:
-                nb_row = requete_perso_bdd(f'UPDATE ranked_aram_s{saison} SET activation = :activation WHERE index = (select id_compte from tracker where riot_id = :riot_id and riot_tagline = :riot_tag)',
-                                            {'activation': ranked_aram, 'riot_id': riot_id, 'riot_tag' : riot_tag}, get_row_affected=True)
+                async with season_activity():
+                    saison = await resolve_season()
+                    nb_row = requete_perso_bdd(f'UPDATE ranked_aram_s{saison} SET activation = :activation WHERE index = (select id_compte from tracker where riot_id = :riot_id and riot_tagline = :riot_tag)',
+                                                {'activation': ranked_aram, 'riot_id': riot_id, 'riot_tag' : riot_tag}, get_row_affected=True)
                 if nb_row > 0:
                     if ranked_aram:
                         await ctx.send('Ranked aram activé')
@@ -349,21 +359,25 @@ class LolAccount(Extension):
                                       required=False)])
     async def lollist(self,
                       ctx: SlashContext,
-                      season : str = saison,
+                      season : str = None,
                       serveur_only: bool = False):
 
-        if serveur_only:
-            df = lire_bdd_perso(f'''SELECT tracker.riot_id, tracker.riot_tagline, suivi.wins, suivi.losses, suivi."LP", suivi.tier, suivi.rank, tracker.server_id from suivi_s{season} as suivi
-                                        INNER join tracker ON tracker.id_compte = suivi.index
-                                        where suivi.tier != 'Non-classe' and tracker.activation = true
-                                        and tracker.server_id = {int(ctx.guild.id)}
-                                        and tracker.banned = false ''', index_col='riot_id')
+        if season is not None and not re.fullmatch(r"[0-9]+(?:_[0-9]+)?", season):
+            return await ctx.send("Saison invalide. Exemples valides : 17 ou 16_1.", ephemeral=True)
 
-        else:
-            df = lire_bdd_perso(f'''SELECT tracker.riot_id, tracker.riot_tagline, suivi.wins, suivi.losses, suivi."LP", suivi.tier, suivi.rank, tracker.server_id from suivi_s{season} as suivi
-                                        INNER join tracker ON tracker.id_compte = suivi.index
-                                        where suivi.tier != 'Non-classe' and tracker.activation = true 
-                                        and tracker.banned = false ''', index_col='riot_id')
+        await ctx.defer()
+        async with season_activity():
+            season = await resolve_season(season)
+            df = lire_bdd_perso(f"""
+                SELECT tracker.riot_id, tracker.riot_tagline, suivi.wins, suivi.losses, suivi."LP",
+                       suivi.tier, suivi.rank, tracker.server_id
+                FROM suivi_s{season} AS suivi
+                JOIN tracker ON tracker.id_compte = suivi.index
+                WHERE suivi.tier != 'Non-classe' AND tracker.activation AND NOT tracker.banned
+                  AND (NOT :server_only OR tracker.server_id = :server_id)
+            """, index_col='riot_id', params={"server_only": serveur_only, "server_id": int(ctx.guild_id)})
+        if df.empty:
+            return await ctx.send("Aucun joueur classé pour cette saison.")
         df = df.transpose().reset_index()
 
         # Pour l'ordre de passage

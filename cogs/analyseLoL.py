@@ -19,6 +19,7 @@ import dataframe_image as dfi
 from utils.lol import label_rank, label_tier, label_ward
 
 
+from fonctions.lol_season import resolve_season
 from fonctions.match.riot_api import (get_summoner_by_puuid,
                              get_match_timeline,
                              match_by_puuid_with_puuid,
@@ -27,7 +28,6 @@ from fonctions.channels_discord import get_embed
 from fonctions.gestion_bdd import lire_bdd_perso, get_tag
 from utils.emoji import emote_champ_discord, emote_rank_discord
 
-saison = int(lire_bdd_perso('select * from settings', format='dict', index_col='parametres')['saison']['value'])
 
 
 choice_var = [SlashCommandChoice(name="dmg", value="dmg"),
@@ -51,7 +51,6 @@ parameters_commun_stats_lol = [
         description='saison lol',
         type=interactions.OptionType.INTEGER,
         min_value=0,
-        max_value=saison,
         required=False),
     SlashCommandOption(
         name='role',
@@ -1223,7 +1222,7 @@ class analyseLoL(Extension):
     async def stats_lol_kills(self,
                               ctx: SlashContext,
                               calcul: str,
-                              season: int = saison,
+                              season: int = None,
                               role: str = None,
                               champion: str = None,
                               mode_de_jeu: str = None,
@@ -1234,6 +1233,7 @@ class analyseLoL(Extension):
                               ):
 
         await ctx.defer(ephemeral=False)
+        season = await resolve_season(season)
 
         df = get_data_matchs(
             'matchs.kills, matchs.double, matchs.triple, matchs.quadra, matchs.penta, matchs.solokills', season, int(ctx.guild_id), view)
@@ -1323,7 +1323,7 @@ class analyseLoL(Extension):
     async def stats_lol_solokills(self,
                               ctx: SlashContext,
                               calcul: str,
-                              season: int = saison,
+                              season: int = None,
                               role: str = None,
                               champion: str = None,
                               mode_de_jeu: str = None,
@@ -1334,6 +1334,7 @@ class analyseLoL(Extension):
                               ):
 
         await ctx.defer(ephemeral=False)
+        season = await resolve_season(season)
 
         df = get_data_matchs(
             'matchs.kills, matchs.double, matchs.triple, matchs.quadra, matchs.penta, matchs.solokills', season, int(ctx.guild_id), view)
@@ -1629,7 +1630,6 @@ class analyseLoL(Extension):
                               description='saison lol',
                               type=interactions.OptionType.INTEGER,
                               min_value=12,
-                              max_value=saison,
                               required=False),
                             #   SlashCommandOption(
                             #   name='role',
@@ -1655,7 +1655,7 @@ class analyseLoL(Extension):
                           ])
     async def stats_lol_elo(self,
                                    ctx: SlashContext,
-                                   season: int = saison,
+                                   season: int = None,
                                    riot_id: str = None,
                                    riot_tag:str = None,
                                 #    role: str = None,
@@ -1663,6 +1663,7 @@ class analyseLoL(Extension):
                                    ):
 
         await ctx.defer(ephemeral=False)
+        season = await resolve_season(season)
         
         riot_id = riot_id.replace(' ', '').lower()
         riot_tag = riot_tag.upper()

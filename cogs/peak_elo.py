@@ -2,9 +2,9 @@ import interactions
 from interactions import Extension, SlashContext, SlashCommandOption, slash_command
 from interactions.ext.paginators import Paginator
 
+from fonctions.lol_season import resolve_season
 from fonctions.gestion_bdd import lire_bdd_perso
 from utils.emoji import emote_rank_discord
-from utils.params import saison
 
 
 HIGH_ELO_TIERS = {"MASTER", "GRANDMASTER", "CHALLENGER"}
@@ -107,9 +107,10 @@ class PeakElo(Extension):
     async def peak_elo_season(
         self,
         ctx: SlashContext,
-        saison: int = saison,
+        saison: int = None,
     ):
         await ctx.defer(ephemeral=False)
+        saison = await resolve_season(saison)
 
         if ctx.guild_id is None:
             return await ctx.send(":x: Cette commande doit être utilisée sur un serveur Discord.")

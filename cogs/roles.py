@@ -1,9 +1,10 @@
 import interactions
 from interactions import Extension, SlashContext, SlashCommandChoice, SlashCommandOption, slash_command, listen
+from fonctions.lol_season import resolve_season, season_activity
 from fonctions.gestion_bdd import get_guild_data, lire_bdd_perso
 from discord.utils import get
 from fonctions.channels_discord import identifier_role_by_name
-from utils.params import Version, saison
+from utils.params import Version
 
 # Activity au lancement du bot
 
@@ -59,9 +60,12 @@ class roles(Extension):
                    default_member_permissions=interactions.Permissions.MANAGE_GUILD)
     async def attribuer_role(self, ctx:SlashContext):     
         
-        df = lire_bdd_perso(f'''SELECT tracker.discord, suivi_s{saison}.index, suivi_s{saison}.tier from tracker
-                    INNER JOIN suivi_s{saison} on suivi_s{saison}.index = tracker.index 
-                    WHERE tracker.server_id = {int(ctx.guild.id)} ''', index_col='discord').transpose()  
+        await ctx.defer()
+        async with season_activity():
+            saison = await resolve_season()
+            df = lire_bdd_perso(f'''SELECT tracker.discord, suivi_s{saison}.index, suivi_s{saison}.tier from tracker
+                        INNER JOIN suivi_s{saison} on suivi_s{saison}.index = tracker.id_compte
+                        WHERE tracker.server_id = {int(ctx.guild.id)} ''', index_col='discord').transpose()
         
         for discord_id, data in df.iterrows():
             member = await ctx.guild.fetch_member(discord_id)

@@ -13,6 +13,7 @@ import aiohttp
 import interactions
 import pandas as pd
 from PIL import Image
+from fonctions.lol_season import season_activity
 import pytest
 
 
@@ -344,7 +345,7 @@ def test_actual_tracker_tick_moves_sql_off_loop_and_calls_live_recap():
             events.append("rank")
 
         owner = SimpleNamespace(_update_lock=asyncio.Lock(), printLive=live, updaterank=rank)
-        handler = method("update", fetch_rows=rows, requete_perso_bdd=write,
+        handler = method("update", season_activity=season_activity, fetch_rows=rows, requete_perso_bdd=write,
                          chan_discord=channels, getId_with_puuid=last_game,
                          get_summoner_by_puuid=account)
         await handler(owner)

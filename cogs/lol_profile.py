@@ -10,12 +10,13 @@ from interactions import (
     slash_command,
 )
 
+from fonctions.lol_season import resolve_season
 from fonctions.autocomplete import autocomplete_riotid
 from fonctions.gestion_bdd import get_tag, lire_bdd_perso
 from fonctions.match.gank_laning_rules import GANK_WINDOW_END_MS
 from fonctions.match.lane_domination import lane_domination_sql
 from utils.emoji import emote_champ_discord, emote_rank_discord
-from utils.params import Version, saison
+from utils.params import Version
 
 
 ROLE_TO_LANE = {
@@ -618,7 +619,7 @@ class LolProfile(Extension):
         riot_id: str,
         riot_tag: str = None,
         mode: str = "RANKED",
-        season: int = saison,
+        season: int = None,
     ):
         await ctx.defer(ephemeral=False)
         try:
@@ -629,7 +630,7 @@ class LolProfile(Extension):
             )
 
         mode = str(mode or "RANKED").upper()
-        season = saison if season is None else int(season)
+        season = int(await resolve_season(season))
         core = self._core_stats(riot_id, riot_tag, mode, season)
         if core is None or _int(core.get("games")) == 0:
             return await ctx.send(

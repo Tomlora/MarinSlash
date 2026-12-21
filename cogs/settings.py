@@ -1,6 +1,12 @@
+import asyncio
+import logging
+
+from sqlalchemy.exc import SQLAlchemyError
+
+from fonctions.lol_season import switch_season, SeasonError
 from fonctions.permissions import isOwner_slash
 from fonctions.channels_discord import mention
-from fonctions.gestion_bdd import get_data_bdd, requete_perso_bdd, lire_bdd_perso
+from fonctions.gestion_bdd import engine, get_data_bdd, requete_perso_bdd, lire_bdd_perso
 from interactions import SlashCommandOption, Extension, SlashContext, SlashCommandChoice, slash_command
 import interactions
 from interactions.ext.paginators import Paginator
@@ -203,56 +209,34 @@ class Settings(Extension):
         await ctx.send('Modification effectuée avec succès.')
 
 
-    @modifier_settings.subcommand('league_nouvelle_saison',
-                                  options=[
-                                      SlashCommandOption(name='table_source',
-                                                         description='Table saison actuelle. Ex : suivi_s14',
-                                                         type=interactions.OptionType.STRING),
-                                      SlashCommandOption(name='table_copy',
-                                                         description='Nom de la table qui sera la sauvegarde. Ex : suivi_s14_2',
-                                                         type=interactions.OptionType.STRING),
-                                      SlashCommandOption(name='season_ugg',
-                                                         description='Saison UGG',
-                                                         type=interactions.OptionType.INTEGER)
-                                  ])
-    async def league_nouvelle_saison(self, 
-                                    ctx: SlashContext,
-                                    table_source,
-                                    table_copy,
-                                    season_ugg):
+    @modifier_settings.subcommand(
+        'league_nouvelle_saison',
+        sub_cmd_description="Archiver la saison LoL et réinitialiser les classements de tous les serveurs",
+        options=[
+            SlashCommandOption(name="table_source", description="Table active (ex. suivi_s16)",
+                               type=interactions.OptionType.STRING, required=True),
+            SlashCommandOption(name="table_copy", description="Archive du split actif (ex. suivi_s16_1)",
+                               type=interactions.OptionType.STRING, required=True),
+            SlashCommandOption(name="season_ugg", description="Nouvel identifiant de saison U.GG",
+                               type=interactions.OptionType.INTEGER, min_value=1, required=True),
+        ],
+    )
+    async def league_nouvelle_saison(self, ctx: SlashContext, table_source: str,
+                                    table_copy: str, season_ugg: int):
+        await ctx.defer(ephemeral=True)
+        owner = getattr(self.bot.app, "owner_id", None)
+        if not ctx.guild_id or not owner or ctx.author.id != owner:
+            return await ctx.send("Seul le propriétaire du bot peut changer la saison globale.")
 
-        await ctx.defer()
+        try:
+            season = await asyncio.shield(switch_season(engine, table_source, table_copy, season_ugg))
+        except SeasonError as exc:
+            return await ctx.send(str(exc))
+        except SQLAlchemyError:
+            logging.exception("Échec du changement de saison LoL")
+            return await ctx.send("Échec SQL. Vérifie la saison active et les journaux avant de réessayer.")
 
-        if isOwner_slash(ctx):
-            nouvelle_saison = table_source.split('_s')[-1]
-            last_saison = table_copy.split('_s')[-1]
-
-            nouvelle_saison_int = int(nouvelle_saison)
-
-            req = f''' create table {table_copy} as (select * from {table_source});
-                            UPDATE {table_source} SET wins=0, losses=0, "LP"=0, tier='Non-classe',rank='0', serie=0, wins_jour=0, losses_jour=0, "LP_jour"=0, tier_jour='Non-classe', rank_jour=0, classement_euw=0, classement_percent_euw=0;
-                            UPDATE settings SET value = '{nouvelle_saison_int + 1}' where parametres = 'saison';
-                            UPDATE settings SET value = '{last_saison}' where parametres = 'last_season';
-                            UPDATE settings SET value = '1' where parametres = 'split'; 
-                            UPDATE settings SET value = '{season_ugg}' where parametres = 'season_ugg';
-                            create table ranked_aram_s{nouvelle_saison_int + 1} as (select * from ranked_aram_s{nouvelle_saison});
-                            ALTER TABLE {table_source} RENAME TO suivi_s{nouvelle_saison_int + 1};
-                            UPDATE ranked_aram_s{nouvelle_saison_int + 1} SET wins=0, losses=0, lp=0, games=0, k=0, d=0, a=0, rank='IRON', serie=0, wins_jour=0, losses_jour=0, lp_jour=0, rank_jour='IRON'; '''
-                
-
-
-
-            requete_perso_bdd(req)
-
-
-            await ctx.send(f'Nouvelle saison préparée ! Début de la S{nouvelle_saison_int +1}')
-
-
-
-
-        else:
-            await ctx.send("Erreur : Tu n'as pas l'autorisation")
-
+        await ctx.send(f"S{season} active sur tous les serveurs. Archive du classement dans {table_copy}.")
 
     @modifier_settings.subcommand('api_lol',
                                   options=[
