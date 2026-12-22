@@ -1,4 +1,4 @@
-"""Logos LoL Esports locaux, préparés par scripts/build_pro_team_logos.py."""
+"""Logos LoL Esports et LoLPros locaux, préparés par scripts/build_pro_team_logos.py."""
 
 import csv
 import logging

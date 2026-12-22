@@ -256,12 +256,16 @@ def test_render_and_save(modules, monkeypatch, tmp_path):
 
 
 def test_pro_catalog_and_aliases(modules):
+    from scripts.build_pro_team_logos import logo_url
+
     logos = importlib.import_module("_test_recap_2027.pro_team_logos")
     with (ROOT / "img/pro_teams.csv").open(encoding="utf-8", newline="") as file:
         rows = list(csv.DictReader(file))
     catalog = logos._catalog(40)
     assert len({row["tile"] for row in rows}) == len(rows)
     for row in rows:
+        assert logo_url(row["file"]).startswith(("https://media.lolpros.gg/teams/",
+                                                 "https://am-a.akamaihd.net/image?"))
         badge = catalog[logos._key(row["name"])]
         assert badge.size == (40, 40)
         assert badge.getpixel((20, 20))[3] == 255
@@ -278,6 +282,40 @@ def test_pro_catalog_and_aliases(modules):
     assert found[5] is not found[6]
     for m.thisQ in ("FLEX", "NORMAL", "SWIFTPLAY", "ARAM"):
         assert not logos.pro_team_logos(m, 40)
+
+
+def test_erl_division_two_2026(modules):
+    logos = importlib.import_module("_test_recap_2027.pro_team_logos")
+    # Noms publiés sur les différents splits, indépendants du contenu du CSV.
+    lfl2 = (
+        "Ancient Ones", "Caldya Esport", "Crystal Rose", "Galions Sharks", "Karmine Corp Blue Stars",
+        "Lausanne Esports", "Lille Esport", "Project Conquerors", "Team High Ground", "Zephyr Esport",
+    )
+    prm2 = (
+        "404 Multigaming e.V.", "AceGaming", "All for One Gaming", "Babos Gaming", "BvP",
+        "CGN Esports", "Circus Kittens", "DKB XPERION NXT", "Esport Factory", "Hannover Esports e.V.",
+        "Kanji Esports", "Locked In", "LOOKSMAXXER", "MT1 Esports", "Münster Esports", "NICE GUYS",
+        "No Need Orga", "PvB", "regnum4games", "reGOLD eSport", "Reveal Multigaming", "Second Time Alive",
+        "Spongecord Prime", "Team 300", "Team Rift", "The Bandits Prime", "TOG Academy", "VfB eSports",
+    )
+    catalog = logos._catalog(40)
+    assert not [name for name in lfl2 + prm2 if logos._key(name) not in catalog]
+    for clubs in [("KC", "KCB", "KCBS"), ("Galions", "Galions Sharks"), ("TOG", "TOG Academy")]:
+        assert len({catalog[logos._key(name)].tobytes() for name in clubs}) == len(clubs)
+
+
+def test_ranked_mixed_leagues_both_sides(modules):
+    logos = importlib.import_module("_test_recap_2027.pro_team_logos")
+    m = sample()
+    # Le premier joueur n'a pas été reconnu par son Riot ID.
+    m.pro_teams = {1: "Team Sweden", 2: "G2 Esports", 3: "Fnatic", 4: "All for One Gaming",
+                   5: "Frites Esports Club", 6: "Caldya Esport", 7: "TeamOrangeGaming",
+                   8: "ZYB Esport", 9: "Arctic Pandas"}
+    for size in (40, 64):
+        found = logos.pro_team_logos(m, size)
+        assert set(found) == set(m.pro_teams)
+        assert found[8] is logos._catalog(size)["zyb"]
+        assert found[4] is not found[9]
 
 
 def test_pro_missing_assets_are_optional(modules, monkeypatch, tmp_path):

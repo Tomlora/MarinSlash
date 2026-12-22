@@ -1,8 +1,9 @@
-"""Reconstruit img/pro_teams.png avec les logos des classements LoL Esports.
+"""Reconstruit img/pro_teams.png avec les logos LoL Esports et LoLPros.
 
 Ajouter une ligne dans img/pro_teams.csv avec un numéro de case libre, le nom
 de l'équipe, ses alias séparés par |, le fond (dark ou light) et le nom du
-fichier sur static.lolesports.com/teams/. Puis lancer depuis la racine :
+fichier sur static.lolesports.com/teams/. Pour une vignette media.lolpros.gg/teams/,
+préfixer le chemin relatif par lolpros/. Depuis la racine du dépôt, exécuter
 
     python scripts/build_pro_team_logos.py
 
@@ -11,6 +12,7 @@ L'argument facultatif --source désigne un dossier de vignettes déjà télécha
 
 import argparse
 import csv
+import re
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import quote
@@ -24,12 +26,24 @@ COLUMNS = 12
 BACKGROUNDS = {"dark": "#0b1628", "light": "#f4f7fb"}
 
 
-def load_logo(filename, source):
-    if source:
-        return Image.open(source / filename).convert("RGBA")
-    # Même service de vignettes que les pages de classement de Riot.
+def logo_url(filename):
+    if filename.startswith("lolpros/"):
+        path = filename.removeprefix("lolpros/")
+        if not re.fullmatch(r"[a-z0-9-]+/[0-9]+/192\.webp", path):
+            raise ValueError(f"Chemin LoLPros incorrect : {filename}")
+        return "https://media.lolpros.gg/teams/" + path
+    if not re.fullmatch(r"[\w.-]+\.(?:png|webp)", filename, re.IGNORECASE):
+        raise ValueError(f"Nom de fichier Riot incorrect : {filename}")
     original = quote("http://static.lolesports.com/teams/" + filename, safe="")
-    with urlopen(f"https://am-a.akamaihd.net/image?resize=128:&f={original}", timeout=15) as response:
+    return f"https://am-a.akamaihd.net/image?resize=128:&f={original}"
+
+
+def load_logo(filename, source):
+    url = logo_url(filename)
+    if source:
+        with Image.open(source / filename) as logo:
+            return logo.convert("RGBA")
+    with urlopen(url, timeout=15) as response:
         return Image.open(BytesIO(response.read())).convert("RGBA")
 
 

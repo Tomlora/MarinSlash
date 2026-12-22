@@ -61,9 +61,19 @@ son propre fond opaque clair ou sombre, y compris sur la ligne du joueur suivi.
 
 Les logos proviennent des classements de LoL Esports, notamment en
 [LEC](https://lolesports.com/en-US/tournament/115548681802226458/overview)
-et en [LFL](https://lolesports.com/en-US/results/116912368898351701/stage/116912368899269206).
-Pour ajouter ou remplacer un logo, modifier le catalogue puis exécuter
-`python scripts/build_pro_team_logos.py`. Vérifier le contraste sur la
+et en [LFL](https://lolesports.com/en-US/results/116912368898351701/stage/116912368899269206),
+ainsi que de LoLPros pour les ligues régionales et les divisions inférieures.
+Le catalogue inclut les équipes relevées en 2026 en
+[LFL Division 2](https://lolpros.gg/leagues/LFL2/lfl2-summer-2026) et en
+[Prime League Division 2](https://lolpros.gg/leagues/PRM2/prm2-spring-2026).
+Les équipes premières et leurs académies ont des entrées distinctes.
+
+Pour ajouter ou remplacer un logo, renseigner la colonne `file` du catalogue
+avec le nom du fichier de `static.lolesports.com/teams/` ou le chemin de
+`media.lolpros.gg/teams/` préfixé par `lolpros/`. Choisir le fond selon le
+contraste du logo. Le script `python scripts/build_pro_team_logos.py`
+télécharge les vignettes et reconstruit la planche hors du bot.
+Vérifier le contraste sur la
 [planche obtenue](../img/pro_teams.png) et versionner les deux fichiers ensemble.
 Un changement d'alias seul ne nécessite que le CSV. Le bot lit les deux fichiers
 au premier récap concerné et les garde en mémoire jusqu'au redémarrage.
