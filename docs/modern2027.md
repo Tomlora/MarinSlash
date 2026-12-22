@@ -44,6 +44,30 @@ Pour revenir à l'ancien choix, utiliser la même requête avec `'modern'` ou
   éclaircir ou assombrir le texte pour le contraste. Si le thème est absent
   ou illisible, la palette bleu nuit de l'aperçu prend le relais.
 
+## Logos des équipes pro en RANKED
+
+L'analyse du lobby reconnaît les comptes EUW par leur Riot ID complet, tag inclus.
+Pour chaque joueur reconnu, le récap cherche son équipe (`data_proplayers.team_plug`)
+dans le [catalogue local](../img/pro_teams.csv). Le nom ou un alias doit correspondre
+en entier, sans tenir compte de la casse, des accents et de la ponctuation. Si le
+logo manque, la ligne reste vide à droite. Chaque camp affiche le titre **PRO**
+uniquement s'il a au moins un logo.
+
+Les formats `modern` et `modern2027` utilisent la marge à droite des six objets.
+Le format `legacy` rapproche les objets dans le camp concerné. Chaque logo garde
+son propre fond opaque clair ou sombre, y compris sur la ligne du joueur suivi.
+
+![Même partie fictive en thème sombre à gauche et clair à droite](pro_teams.png)
+
+Les logos proviennent des classements de LoL Esports, notamment en
+[LEC](https://lolesports.com/en-US/tournament/115548681802226458/overview)
+et en [LFL](https://lolesports.com/en-US/results/116912368898351701/stage/116912368899269206).
+Pour ajouter ou remplacer un logo, modifier le catalogue puis exécuter
+`python scripts/build_pro_team_logos.py`. Vérifier le contraste sur la
+[planche obtenue](../img/pro_teams.png) et versionner les deux fichiers ensemble.
+Un changement d'alias seul ne nécessite que le CSV. Le bot lit les deux fichiers
+au premier récap concerné et les garde en mémoire jusqu'au redémarrage.
+
 ## Vérification
 
 Depuis la racine du dépôt, exécuter `python -m pytest -q tests/test_image_modern2027.py`.

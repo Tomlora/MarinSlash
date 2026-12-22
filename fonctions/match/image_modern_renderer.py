@@ -18,6 +18,7 @@ from .image_modern_data import (
     _get_daily_stats, _get_player_local_index, _get_player_summary, _get_rank,
     _participant_rank_text, _team_objectives, _team_totals,
 )
+from .pro_team_logos import pro_team_logos
 
 
 async def _preload_assets(match: Any) -> Dict[str, Any]:
@@ -74,6 +75,8 @@ async def _preload_assets(match: Any) -> Dict[str, Any]:
     assets = dict(zip(keys, values))
     for alias, source_key in aliases.items():
         assets[alias] = assets[source_key]
+    for i, logo in pro_team_logos(match, 40).items():
+        assets[f"pro_{i}"] = logo
     return assets
 
 
@@ -209,6 +212,19 @@ def _draw_match_summary(
             _paste_with_alpha(canvas, icon, (x, 184))
         _draw_text(draw, (x + 53, 192), objectives.get(stat_key, 0), _font(24), PALETTE.text)
         _draw_text(draw, (x + 53, 225), label, _font(14), PALETTE.muted)
+
+
+def _draw_pro_logos(canvas, draw, assets, indices, y, heading):
+    """Colonne commune à modern et modern2027, après le sixième objet."""
+    x = 1854
+    if not any(f"pro_{i}" in assets for i in indices):
+        return
+    _draw_text(draw, (x, y + 14), "PRO", _font(14), heading, anchor="ma")
+    for row, i in enumerate(indices):
+        logo = assets.get(f"pro_{i}")
+        if logo is not None:
+            cy = y + 71 + row * 52
+            canvas.alpha_composite(logo, (x - logo.width // 2, cy - logo.height // 2))
 
 
 def _draw_team_panel(
@@ -356,6 +372,8 @@ def _draw_team_panel(
 
         if row < len(team_indices) - 1:
             draw.line((x1 + 20, row_y + row_h, x2 - 20, row_y + row_h), fill=PALETTE.divider, width=1)
+
+    _draw_pro_logos(canvas, draw, assets, team_indices, y, PALETTE.muted)
 
 
 def _draw_comparison_card(

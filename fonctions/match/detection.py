@@ -178,6 +178,10 @@ class DetectionMixin:
         duplicates = Counter(name.lower() for name in names)
         accounts = [f"{name}#{tag}".lower() for name, tag in zip(names, self.thisRiotTagListe)]
         pros = await asyncio.to_thread(_pro_players, accounts)
+        # Conserver l'ordre des lignes de l'image avant le regroupement par rôle.
+        self.pro_teams = {
+            i: pros[account]["team_plug"] for i, account in enumerate(accounts) if account in pros
+        }
         overall = {key.lower(): value for key, value in getattr(self, "winrate_joueur", {}).items()}
         champions = {key.lower(): value for key, value in getattr(self, "winrate_champ_joueur", {}).items()}
         icons = [_champion_icon(name) for name in self.thisChampNameListe]

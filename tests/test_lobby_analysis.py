@@ -106,6 +106,22 @@ def test_lobby_by_actual_role_with_shuffled_roster_and_partial_api(bot, match):
         assert len(visible) <= 48, line
 
 
+def test_pro_teams_follow_full_riot_id_and_scoreboard_order(bot, match):
+    match.thisRiotIdListe[0] = match.thisRiotIdListe[7]
+    match.thisRiotTagListe[0] = "ALT"
+    bot.db.lire_bdd_perso.return_value = pd.DataFrame([
+        dict(compte="hyperevelynn#EUW", joueur="Nyxel", role="Jungle", team_plug="G2 Esports"),
+        dict(compte="marin#euw", joueur="Test", role="Bot", team_plug="Solary"),
+    ]).T
+    render(bot, match)
+    bot.db.lire_bdd_perso.assert_called_once()
+    assert match.pro_teams == {3: "Solary", 7: "G2 Esports"}
+
+    bot.db.lire_bdd_perso.side_effect = RuntimeError("Base pro indisponible")
+    render(bot, match)
+    assert match.pro_teams == {}
+
+
 def test_no_jungle_before_analysis_then_early_attempts_only(bot, match):
     bot.db.lire_bdd_perso.side_effect = RuntimeError("Base pro indisponible")
     assert render(bot, match) == ""

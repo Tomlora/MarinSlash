@@ -1,6 +1,7 @@
 """Tests hors ligne du sélecteur, du rendu Pillow et des thèmes de modern2027."""
 
 import asyncio
+import csv
 import importlib
 import os
 import sys
@@ -11,7 +12,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pandas as pd
 import pytest
-from PIL import Image, ImageFont
+from PIL import Image, ImageChops, ImageFont
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,10 +28,13 @@ def modules(monkeypatch):
     # Charge les vrais renderers dans un package isolé, sans lancer le bot ou la BDD.
     package = "_test_recap_2027"
     stub(package, __path__=[str(ROOT / "fonctions/match")])
-    stub(package + ".utils", charger_font=lambda n: ImageFont.truetype("utils/font/DejaVuSans.ttf", n))
+    stub(package + ".utils", charger_font=lambda n: ImageFont.truetype("utils/font/DejaVuSans.ttf", n),
+         range_value=lambda *a, **kw: kw["couleur_fill"])
     stub(package + ".riot_api", get_image=AsyncMock(return_value=Image.new("RGBA", (40, 40))))
-    stub("utils.lol", dict_rankid={})
-    db = stub("fonctions.gestion_bdd", lire_bdd=Mock(return_value={}),
+    stub("utils.lol", dict_rankid={}, elo_lp={}, dict_points={})
+    stub("utils.emoji", emote_rank_discord={})
+    stub("fonctions.api_calls", getRanks=AsyncMock())
+    db = stub("fonctions.gestion_bdd", lire_bdd=Mock(return_value={}), get_data_bdd=Mock(),
               lire_bdd_perso=Mock(return_value={}), requete_perso_bdd=Mock())
     try:
         selector = importlib.import_module(package + ".image_modern")
@@ -249,6 +253,95 @@ def test_render_and_save(modules, monkeypatch, tmp_path):
     assert ((1199, 232), "—") in labels
     assert ((1199, 205), "2,57") in labels
     assert image.getpixel((1870, 444))[:3] == current.RecapTheme().player
+
+
+def test_pro_catalog_and_aliases(modules):
+    logos = importlib.import_module("_test_recap_2027.pro_team_logos")
+    with (ROOT / "img/pro_teams.csv").open(encoding="utf-8", newline="") as file:
+        rows = list(csv.DictReader(file))
+    catalog = logos._catalog(40)
+    assert len({row["tile"] for row in rows}) == len(rows)
+    for row in rows:
+        badge = catalog[logos._key(row["name"])]
+        assert badge.size == (40, 40)
+        assert badge.getpixel((20, 20))[3] == 255
+        assert badge.getpixel((0, 0))[3] == 0
+        for alias in filter(None, row["aliases"].split("|")):
+            assert catalog[logos._key(alias)] is badge
+
+    m = sample()
+    m.pro_teams = {0: " g2-esports ", 1: "G2", 2: "G2 NORD", 3: "G2 inconnu", 4: None,
+                   5: "KC", 6: "Karmine Corp Blue", 7: pd.NA, 8: "GX", 9: "  "}
+    found = logos.pro_team_logos(m, 40)
+    assert set(found) == {0, 1, 2, 5, 6}
+    assert found[0] is found[1] and found[0] is not found[2]
+    assert found[5] is not found[6]
+    for m.thisQ in ("FLEX", "NORMAL", "SWIFTPLAY", "ARAM"):
+        assert not logos.pro_team_logos(m, 40)
+
+
+def test_pro_missing_assets_are_optional(modules, monkeypatch, tmp_path):
+    logos = importlib.import_module("_test_recap_2027.pro_team_logos")
+    monkeypatch.setattr(logos, "IMG", tmp_path)
+    m = sample()
+    m.pro_teams = {2: "Solary"}
+    assert not logos.pro_team_logos(m, 40)
+
+
+@pytest.mark.parametrize("style", ["modern", "default", "light"])
+def test_pro_logos_only_change_the_right_column(modules, style):
+    selector, current, _ = modules
+    m = sample()
+    m.allitems = [[101, 102, 103, 104, 105, 106]] * 10
+    if style == "light":
+        m.get_theme = AsyncMock(return_value=theme())
+    render = selector.build_modern_recap if style == "modern" else current.build_modern2027_recap
+    before = asyncio.run(render(m))
+    m.pro_teams = {1: "SK Gaming", 4: "Shifters", 5: "Inconnue", 9: "KCB"}
+    after = asyncio.run(render(m))
+    diff = ImageChops.difference(before.convert("RGB"), after.convert("RGB"))
+    assert diff.getbbox()[0] >= 1834  # Après les six objets, même avec tous les emplacements occupés.
+    for side, top in enumerate((278, 608) if style == "modern" else (326, 646)):
+        assert diff.crop((1834, top, 1874, top + 44)).getbbox()
+        for row in range(5):
+            cy = top + 71 + row * 52
+            changed = diff.crop((1834, cy - 26, 1874, cy + 26)).getbbox()
+            assert bool(changed) == (side * 5 + row in (1, 4, 9))
+        if not side:
+            # SK blanc sur fond nuit et Shifters violet sur fond clair, y compris en surbrillance.
+            assert after.getpixel((1837, top + 123))[0] < 30
+            assert after.getpixel((1837, top + 279))[0] > 225
+
+    m.pro_teams = {1: "Inconnue", 5: None}
+    assert asyncio.run(render(m)).tobytes() == before.tobytes()
+
+
+def test_legacy_pro_column_keeps_all_six_items_aligned(modules, tmp_path):
+    _, _, db = modules
+    legacy = importlib.import_module("_test_recap_2027.image")
+    m = sample()
+    m.get_theme = AsyncMock(return_value=theme())
+    m.pro_teams = {1: "Solary"}
+    m.thisPosition, m.thisWinrateStat = "JUNGLE", 53
+    m.version = {"n": dict(item="", profileicon="", champion="")}
+    m.liste_ban, m.mastery_level, m.moba_ok = [], [10] * 10, False
+    m.calcul_scoring = m._get_player_rank
+    m.thisGold_team1 = m.thisGold_team2 = 50000
+    m.ecart_top_gold = m.ecart_jgl_gold = m.ecart_mid_gold = m.ecart_adc_gold = m.ecart_supp_gold = 0
+    m.thisTowerTeam = m.thisInhibTeam = m.thisDragonTeam = m.thisElderPerso = 0
+    m.thisHeraldTeam = m.thisBaronTeam = m.thisHordeTeam = 0
+    m.allitems = [[1, 2, 3, 4, 5, 6]] * 10
+    db.lire_bdd.return_value = {42: {"wins_jour": 636, "losses_jour": 557}}
+    db.lire_bdd_perso.return_value = pd.DataFrame()
+    legacy.get_image.return_value = Image.new("RGBA", (65, 65), "orange")
+    path = tmp_path / "legacy"
+    asyncio.run(legacy.ImageGenerationMixin.resume_general(m, path, None, "+20"))
+    with Image.open(path.with_suffix(".png")) as page:
+        for y, step in [(445, 68), (545, 68), (1045, 80)]:
+            for slot in range(6):
+                assert page.getpixel((2560 + slot * step + 64, y))[:3] == (255, 165, 0)
+        assert page.getpixel((3008, 445))[:3] == theme()[1]
+        assert page.getpixel((3008, 545))[:3] != theme()[3]
 
 
 @pytest.mark.skipif(not os.getenv("TEST_POSTGRES_DSN"), reason="PostgreSQL jetable en CI")
