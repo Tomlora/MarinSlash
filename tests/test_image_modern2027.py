@@ -42,6 +42,19 @@ def modules(monkeypatch):
                 del sys.modules[name]
 
 
+def test_daily_stats_after_first_placement(modules):
+    _, current, db = modules
+    match = sample()
+    match.thisTier, match.thisRank, match.thisLP = "IRON", "IV", 25
+    match.thisVictory, match.thisLoose = 1, 0
+    db.lire_bdd.return_value = {42: {
+        "wins_jour": "0", "losses_jour": "0", "LP_jour": "0",
+        "tier_jour": "Non-classe", "rank_jour": "0",
+    }}
+    assert current._get_daily_stats(match) == (1, 0, 25)
+    db.lire_bdd.assert_called_once_with("suivi_s17", "dict")
+
+
 def sample():
     # L'équipe 200 est celle du compte. Les listes du tableau placent ses alliés en tête.
     info = {

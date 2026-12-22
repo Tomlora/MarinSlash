@@ -2,7 +2,7 @@
 
 Only data and coroutine factories cross this boundary. HTTP sessions must be
 created and closed inside the job; Discord clients/contexts must stay outside.
-Jobs are serial because the legacy pipeline replaces shared season tables.
+Jobs run serially so that a season change cannot interrupt a match recap.
 """
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
@@ -16,6 +16,11 @@ from weakref import WeakKeyDictionary
 log = logging.getLogger(__name__)
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="matchlol")
 _gates = WeakKeyDictionary()
+
+
+async def between_matches(function, *args):
+    """Run a synchronous maintenance operation in the same queue as match writes."""
+    return await asyncio.get_running_loop().run_in_executor(_executor, function, *args)
 
 
 def _execute(factory, args, kwargs):

@@ -6,6 +6,12 @@ on:
       - 'fonctions/challenge_*.py'
       - 'fonctions/gestion_challenge.py'
       - 'fonctions/match_worker.py'
+      - 'fonctions/lol_season.py'
+      - 'fonctions/lol_lp.py'
+      - 'scripts/update_stats_vs_champ_season.sql'
+      - 'cogs/settings.py'
+      - 'cogs/aram.py'
+      - 'tests/test_lol_season.py'
       - 'fonctions/match/matchlol.py'
       - 'fonctions/autocomplete.py'
       - 'tests/test_match_async.py'
@@ -19,6 +25,12 @@ on:
       - 'fonctions/challenge_*.py'
       - 'fonctions/gestion_challenge.py'
       - 'fonctions/match_worker.py'
+      - 'fonctions/lol_season.py'
+      - 'fonctions/lol_lp.py'
+      - 'scripts/update_stats_vs_champ_season.sql'
+      - 'cogs/settings.py'
+      - 'cogs/aram.py'
+      - 'tests/test_lol_season.py'
       - 'fonctions/match/matchlol.py'
       - 'fonctions/autocomplete.py'
       - 'tests/test_match_async.py'
@@ -46,6 +58,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
+      LOL_SEASON_TEST_DATABASE_URL: postgresql+psycopg2://postgres:test@localhost:5432/season_test
       CHALLENGES_TEST_DATABASE_URL: postgresql+psycopg2://postgres:test@localhost:5432/challenges_test
     steps:
       - uses: actions/checkout@v4
@@ -55,3 +68,7 @@ jobs:
       - run: python -m pip install pytest pandas Pillow matplotlib SQLAlchemy==2.0.4 psycopg2-binary discord-py-interactions==5.13.2 aiohttp
       - run: python -m py_compile cogs/challenges.py cogs/leagueoflegends.py cogs/lol_account.py cogs/lol_scoring.py fonctions/gestion_challenge.py fonctions/challenge_progress.py fonctions/challenge_store.py fonctions/challenge_ui.py fonctions/match_worker.py fonctions/match/matchlol.py fonctions/autocomplete.py
       - run: python -m pytest -q tests/test_match_async.py tests/test_challenges.py tests/test_challenges_postgres.py tests/test_match_records_ui.py tests/test_match_records_interactions.py
+      - name: Tester les transitions de saison sur une base isolée
+        run: |
+          PGPASSWORD=test createdb -h localhost -U postgres season_test
+          python -m pytest -q tests/test_lol_season.py

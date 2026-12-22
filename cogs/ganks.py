@@ -11,6 +11,7 @@ from interactions import (
 )
 from interactions.ext.paginators import Paginator
 
+from fonctions.lol_season import resolve_season
 from fonctions.autocomplete import autocomplete_riotid
 from fonctions.gestion_bdd import get_tag, lire_bdd_perso
 from fonctions.match import MatchLol
@@ -24,7 +25,7 @@ from fonctions.match.gank_laning_rules import (
 )
 from fonctions.match.gank_recap import install_gank_recap
 from utils.emoji import emote_champ_discord
-from utils.params import Version, saison
+from utils.params import Version
 
 
 LANES = ("top", "mid", "bot")
@@ -652,12 +653,12 @@ class Ganks(Extension):
         self,
         ctx: SlashContext,
         mode: str = "RANKED",
-        season: int = saison,
+        season: int = None,
         scope: str = "server",
     ):
         await ctx.defer(ephemeral=False)
         mode = str(mode or "RANKED").upper()
-        season = saison if season is None else int(season)
+        season = int(await resolve_season(season))
         scope = str(scope or "server").lower()
 
         if mode not in SUPPORTED_MODES:

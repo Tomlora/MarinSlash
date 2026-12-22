@@ -304,8 +304,8 @@ def radar_query(riot_id, riot_tag, guild_id, season, role_filter=None,
 def load_radar(riot_id, riot_tag, guild_id, season, role_filter=None, champion=None):
     from fonctions.gestion_bdd import lire_bdd_perso
     if season is None:
-        from utils.params import saison
-        season = saison
+        from fonctions.lol_season import current_season
+        season = current_season()
     if riot_tag is None:
         accounts = lire_bdd_perso(
             """SELECT DISTINCT riot_tagline FROM tracker WHERE server_id = :guild AND riot_id = :riot_id

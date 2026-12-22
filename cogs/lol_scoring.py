@@ -5,7 +5,7 @@ import pandas as pd
 import warnings
 import interactions
 from interactions import SlashCommandOption, Extension, SlashContext, listen, slash_command, Task, IntervalTrigger, TimeTrigger
-from utils.params import Version, saison
+from utils.params import Version
 from utils.emoji import emote_champ_discord, emote_rank_discord, emote_v2
 from fonctions.api_calls import getRankings
 from fonctions.api_moba import test_mobalytics_api

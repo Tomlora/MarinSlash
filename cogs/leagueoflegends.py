@@ -8,7 +8,9 @@ import pandas as pd
 import warnings
 import interactions
 from interactions import SlashCommandOption, Extension, SlashContext, listen, slash_command, Task, IntervalTrigger, TimeTrigger
-from utils.params import Version, saison
+from utils.params import Version
+from fonctions.lol_season import resolve_season, season_activity
+from fonctions.lol_lp import rank_change, unranked
 from utils.emoji import emote_champ_discord, emote_rank_discord, emote_v2
 from fonctions.api_calls import getRankings
 from fonctions.api_moba import test_mobalytics_api
@@ -641,32 +643,19 @@ class LeagueofLegends(Extension):
             elif match_info.thisTime <= 3.0:  # Remake
                 return {}, 'Remake', None, None, None, None
 
-            # Suivi des LP
-            suivi = lire_bdd(f'suivi_s{saison}', 'dict')
-
-            if match_info.thisQ != 'FLEX':
-                try:
-                    if suivi[id_compte]['tier'] == match_info.thisTier and suivi[id_compte]['rank'] == match_info.thisRank:
-                        difLP = int(match_info.thisLP) - int(suivi[id_compte]['LP'])
-                    else:
-                        if int(match_info.thisLP) < int(suivi[id_compte]['LP']):
-                            difLP = (100 - int(suivi[id_compte]['LP'])) + int(match_info.thisLP)
-                        else:
-                            difLP = (-100 - int(suivi[id_compte]['LP'])) + int(match_info.thisLP)
-                except Exception:
-                    difLP = 0
-            
-            else:
-                difLP = 0
-
-            difLP = f'+{str(difLP)}' if difLP > 0 else str(difLP)
-            
+            # Garder la saison chargée pour ce match jusqu'à la fin du récap.
+            saison = match_info.season
+            difLP = "0"
             if match_info.thisQ == "RANKED":
-                suivi[id_compte]['wins'] = match_info.thisVictory
-                suivi[id_compte]['losses'] = match_info.thisLoose
-                suivi[id_compte]['LP'] = match_info.thisLP
-
-
+                previous = get_data_bdd(
+                    f'SELECT tier, rank, "LP" FROM suivi_s{saison} WHERE "index"=:account',
+                    {"account": id_compte},
+                ).mappings().one()
+                difLP = rank_change(
+                    f"{previous['tier']} {previous['rank']}", previous['LP'],
+                    f"{match_info.thisTier} {match_info.thisRank}", match_info.thisLP,
+                    dict_rankid,
+                ).signed_lp
 
             # Vérification des records
             records_collector = RecordsCollector()
@@ -1000,7 +989,12 @@ class LeagueofLegends(Extension):
 
             embed.description = description
 
-            sauvegarde_bdd(suivi, f'suivi_s{saison}')
+            if match_info.thisQ == "RANKED":
+                requete_perso_bdd(
+                    f'UPDATE suivi_s{saison} SET wins=:wins, losses=:losses, "LP"=:lp WHERE "index"=:account',
+                    {"wins": match_info.thisVictory, "losses": match_info.thisLoose,
+                     "lp": match_info.thisLP, "account": id_compte},
+                )
 
             # === BADGES ===
             if insights and match_info.thisQ not in ['ARENA 2v2', 'SWARM']:
@@ -1057,6 +1051,7 @@ class LeagueofLegends(Extension):
                          puuid,
                          discord_id=None):
 
+        saison = await resolve_season()
         suivirank = (await asyncio.to_thread(lire_bdd, f'suivi_s{saison}', 'dict'))
 
         stats = await get_league_by_puuid(session, puuid)
@@ -1076,7 +1071,11 @@ class LeagueofLegends(Extension):
                 if rank_old != rank:
                     try:
                         channel_tracklol = await self.bot.fetch_channel(discord_server_id.tracklol)
-                        if dict_rankid[rank_old] > dict_rankid[rank]:
+                        if unranked(rank_old):
+                            await channel_tracklol.send(
+                                f"{emote_rank_discord[tier]} **{riot_id}** #{riot_tag} a terminé son placement en **{rank}**."
+                            )
+                        elif dict_rankid[rank_old] > dict_rankid[rank]:
                             await channel_tracklol.send(f'{emote_rank_discord[tier]} Le joueur **{riot_id}** #{riot_tag} a démote du rank **{rank_old}** à **{rank}**')
                             await channel_tracklol.send(files=interactions.File('./img/notstonks.jpg'))
                         elif dict_rankid[rank_old] < dict_rankid[rank]:
@@ -1441,20 +1440,21 @@ class LeagueofLegends(Extension):
                     try:
                         discord_server_id = (await asyncio.to_thread(chan_discord, int(server_id)))
 
-                        await self.printLive(id_compte,
-                                            riot_id,
-                                            riot_tag,
-                                            discord_server_id,
-                                            me,
-                                            identifiant_game=id_last_game,
-                                            tracker_challenges=tracker_challenges,
-                                            session=session,
-                                            insights=insights,
-                                            nbchallenges=nb_challenges,
-                                            banned=banned,
-                                            check_records=check_records)
+                        async with season_activity():
+                            await self.printLive(id_compte,
+                                                riot_id,
+                                                riot_tag,
+                                                discord_server_id,
+                                                me,
+                                                identifiant_game=id_last_game,
+                                                tracker_challenges=tracker_challenges,
+                                                session=session,
+                                                insights=insights,
+                                                nbchallenges=nb_challenges,
+                                                banned=banned,
+                                                check_records=check_records)
 
-                        await self.updaterank(id_compte, riot_id, riot_tag, discord_server_id, session, puuid, discord_id)
+                            await self.updaterank(id_compte, riot_id, riot_tag, discord_server_id, session, puuid, discord_id)
                     except TypeError:
                         (await asyncio.to_thread(requete_perso_bdd,
                             'UPDATE tracker SET id = :id WHERE id_compte = :id_compte',
@@ -1504,17 +1504,15 @@ class LeagueofLegends(Extension):
             await session.close()
 
     async def update_24h(self):
+        async with season_activity():
+            await self._update_24h(await resolve_season())
+
+    async def _update_24h(self, saison):
         data = (await asyncio.to_thread(fetch_rows,
             '''SELECT DISTINCT tracker.server_id from tracker
                     INNER JOIN channels_module on tracker.server_id = channels_module.server_id
                     where channels_module.league_ranked = true and tracker.banned = false'''
         ))
-
-        params = (await asyncio.to_thread(lire_bdd_perso, 'select * from settings',
-                                format='dict',
-                                index_col='parametres'))
-
-        saison = int(params['saison']['value'])
 
         session = aiohttp.ClientSession()
 
@@ -1566,7 +1564,6 @@ class LeagueofLegends(Extension):
 
                     difwins = int(suivi[key]['wins']) - wins
                     diflosses = int(suivi[key]['losses']) - losses
-                    difLP = int(suivi[key]['LP']) - LP
                     nb_games_jour = difwins + diflosses
 
                     totalwin += difwins
@@ -1579,9 +1576,10 @@ class LeagueofLegends(Extension):
                         INNER JOIN matchs m ON ms.match_id = m.match_id AND ms.role = m.role
                         INNER JOIN tracker t ON t.riot_id = REPLACE(ms.riot_id, ' ', '')
                         WHERE m.joueur = :id_compte
+                        AND m.season = :season
                         AND m.datetime >= NOW() - INTERVAL '24 hours'
                         AND m.mode IN ('RANKED')
-                    ''', params={'id_compte': key}, index_col=None)).T
+                    ''', params={'id_compte': key, 'season': saison}, index_col=None)).T
 
                     score_moyen = round(float(df_score['score_moyen'].values[0]), 1) if not df_score.empty and df_score['score_moyen'].values[0] is not None else None
                     scores_joueurs[key] = score_moyen
@@ -1595,38 +1593,18 @@ class LeagueofLegends(Extension):
                         )
                         continue
 
-                    # Calcul LP et emote
-                    if dict_rankid[classement_old] > dict_rankid[classement_new]:
-                        difrank = dict_rankid[classement_old] - dict_rankid[classement_new]
-                        if classement_old not in ['MASTER I', 'GRANDMASTER I', 'CHALLENGER I']:
-                            difLP = (100 * difrank) + LP - int(suivi[key]['LP'])
-                        difLP_display = f"Démote (x{difrank}) / -{difLP}"
-                        emote = "⬇️"
-                    elif dict_rankid[classement_old] < dict_rankid[classement_new]:
-                        difrank = dict_rankid[classement_new] - dict_rankid[classement_old]
-                        if classement_old not in ['MASTER I', 'GRANDMASTER I', 'CHALLENGER I']:
-                            difLP = (100 * difrank) - LP + int(suivi[key]['LP'])
-                        difLP_display = f"Promotion (x{difrank}) / +{difLP}"
-                        emote = "⬆️"
-                    else:
-                        if difLP > 0:
-                            emote = "⬆️"
-                            difLP_display = f"+{difLP}"
-                        elif difLP < 0:
-                            emote = "⬇️"
-                            difLP_display = str(difLP)
-                        else:
-                            emote = "➡️"
-                            difLP_display = "0"
+                    change = rank_change(classement_old, LP, classement_new, suivi[key]['LP'], dict_rankid)
+                    difLP_display, emote = change.daily_label()
 
                     # Barre chronologique depuis matchs
                     df_games = (await asyncio.to_thread(lire_bdd_perso, '''
                         SELECT victoire, NOW() AS fin_bilan FROM matchs
                         WHERE joueur = :id_compte
                         AND mode IN ('RANKED')
+                        AND season = :season
                         AND datetime >= NOW() - INTERVAL '24 hours'
                         ORDER BY datetime ASC
-                    ''', params={'id_compte': key}, index_col=None)).T
+                    ''', params={'id_compte': key, 'season': saison}, index_col=None)).T
 
                     if not df_games.empty:
                         if nb_games_jour > 0:
@@ -1686,11 +1664,12 @@ class LeagueofLegends(Extension):
                         INNER JOIN matchs m ON ms.match_id = m.match_id AND ms.role = m.role
                         INNER JOIN tracker t ON t.riot_id = REPLACE(ms.riot_id, ' ', '')
                         WHERE m.joueur IN :joueurs
+                        AND m.season = :season
                         AND m.datetime >= NOW() - INTERVAL '24 hours'
                         AND m.mode IN ('RANKED')
                         ORDER BY ms.score DESC
                         LIMIT 1
-                    ''', params={'joueurs': tuple(joueur)}, index_col=None)).T
+                    ''', params={'joueurs': tuple(joueur), 'season': saison}, index_col=None)).T
 
                     if not df_best.empty and df_best['best_score'].values[0] is not None:
                         best_key = df_best['joueur'].values[0]

@@ -1,12 +1,13 @@
 import numpy as np
 import pandas as pd
+from fonctions.lol_season import resolve_season
 from fonctions.gestion_bdd import lire_bdd, lire_bdd_perso
 from fonctions.autocomplete import autocomplete_record
 from fonctions.word import suggestion_word
 import interactions
 from interactions import SlashCommandChoice, SlashCommandOption, Extension, SlashContext, slash_command, AutocompleteContext
 from interactions.ext.paginators import Paginator
-from utils.params import Version, saison
+from utils.params import Version
 from fonctions.match.riot_api import get_champ_list, get_version
 from fonctions.match.records import trouver_records_multiples, get_stat_null_rules
 from fonctions.match.records_display import RECORD_LABELS as SHARED_RECORD_LABELS
@@ -628,7 +629,7 @@ async def format_value_season(joueur, champion, url, liste_season, short=False):
     return text
 
 
-async def creation_embed(fichier, column, methode_pseudo, embed, methode='max', saison=saison, rank=False):
+async def creation_embed(fichier, column, methode_pseudo, embed, methode='max', saison=None, rank=False):
     if rank:
         joueur, champion, record, url, rank_joueur, season = trouver_records_multiples(
             fichier, column, methode, identifiant=methode_pseudo, rank=rank
@@ -786,7 +787,6 @@ class Recordslol(Extension):
             type=interactions.OptionType.INTEGER,
             required=False,
             min_value=0,
-            max_value=saison
         ),
         SlashCommandOption(
             name='champion',
@@ -837,7 +837,6 @@ class Recordslol(Extension):
             type=interactions.OptionType.INTEGER,
             required=False,
             min_value=0,
-            max_value=saison
         ),
         SlashCommandOption(
             name='champion',
@@ -855,13 +854,14 @@ class Recordslol(Extension):
     async def records_list_general(
         self,
         ctx: SlashContext,
-        saison: int = saison,
+        saison: int = None,
         mode: str = 'ranked',
         champion: str = None,
         view='global'
     ):
         await ctx.defer(ephemeral=False)
         methode_pseudo = 'discord'
+        saison = await resolve_season(saison)
         fichier = await load_data(ctx, view, saison, mode, self.time_mini)
 
         if champion is not None:
@@ -970,7 +970,7 @@ class Recordslol(Extension):
     async def records_list_personnel(
         self,
         ctx: SlashContext,
-        saison: int = saison,
+        saison: int = None,
         mode: str = 'ranked',
         joueur=None,
         compte_discord: interactions.User = None,
@@ -979,6 +979,7 @@ class Recordslol(Extension):
     ):
         await ctx.defer(ephemeral=False)
         methode_pseudo = 'discord'
+        saison = await resolve_season(saison)
         fichier = await load_data(ctx, view, saison, mode, self.time_mini)
 
         fichier['early_drake'] = fichier['early_drake'].replace({0: 999})
@@ -1167,7 +1168,7 @@ class Recordslol(Extension):
         'count',
         sub_cmd_description='Compte le nombre de records',
         options=[
-            SlashCommandOption(name='saison', description='Saison LoL (0 = toutes)', type=interactions.OptionType.INTEGER, required=False, min_value=0, max_value=saison),
+            SlashCommandOption(name='saison', description='Saison LoL (0 = toutes)', type=interactions.OptionType.INTEGER, required=False, min_value=0),
             SlashCommandOption(name='mode', description='Mode de jeu', type=interactions.OptionType.STRING, required=False, choices=[
                 SlashCommandChoice(name='ranked', value='RANKED'),
                 SlashCommandChoice(name='aram', value='ARAM'),
@@ -1182,8 +1183,9 @@ class Recordslol(Extension):
             SlashCommandOption(name='inclure_agreges', description='Inclure les records agrégés (moyennes, cumuls)', type=interactions.OptionType.BOOLEAN, required=False)
         ]
     )
-    async def records_count(self, ctx: SlashContext, saison: int = saison, mode: str = 'RANKED', champion: str = None, view: str = 'global', inclure_agreges: bool = False):
+    async def records_count(self, ctx: SlashContext, saison: int = None, mode: str = 'RANKED', champion: str = None, view: str = 'global', inclure_agreges: bool = False):
         await ctx.defer(ephemeral=False)
+        saison = await resolve_season(saison)
         fichier = await load_data(ctx, view, saison, mode, self.time_mini)
         liste_records = self.get_liste_records(mode, inclure_agreges)
         suffixe = ' (avec agrégés)' if inclure_agreges else ''
@@ -1239,7 +1241,7 @@ class Recordslol(Extension):
         sub_cmd_description='Classement pour un record donné',
         options=[
             SlashCommandOption(name='stat', description='Nom du record (voir records) ou écrire champion pour le nombre de champions joués', type=interactions.OptionType.STRING, required=True, autocomplete=True),
-            SlashCommandOption(name='saison', description='saison lol ? Si 0 alors toutes les saisons', type=interactions.OptionType.INTEGER, required=False, min_value=0, max_value=saison),
+            SlashCommandOption(name='saison', description='saison lol ? Si 0 alors toutes les saisons', type=interactions.OptionType.INTEGER, required=False, min_value=0),
             SlashCommandOption(name='mode', description='quel mode de jeu ?', type=interactions.OptionType.STRING, required=False, choices=[
                 SlashCommandChoice(name='ranked', value='RANKED'),
                 SlashCommandChoice(name='aram', value='ARAM'),
@@ -1256,7 +1258,7 @@ class Recordslol(Extension):
             SlashCommandOption(name='top', description='top à afficher', type=interactions.OptionType.INTEGER, required=False, min_value=10, max_value=25)
         ]
     )
-    async def palmares(self, ctx: SlashContext, stat: str, saison: int = saison, mode: str = 'RANKED', champion: str = None, joueur: str = None, compte_discord: interactions.User = None, view: str = 'global', top: int = 10):
+    async def palmares(self, ctx: SlashContext, stat: str, saison: int = None, mode: str = 'RANKED', champion: str = None, joueur: str = None, compte_discord: interactions.User = None, view: str = 'global', top: int = 10):
         await ctx.defer()
         stat_input = stat.strip().lower()
         stat = RECORD_KEYS_BY_LABEL.get(stat_input, stat_input)
@@ -1264,6 +1266,7 @@ class Recordslol(Extension):
         if stat == 'early_atakhan':
             return await ctx.send("Ce record n'existe plus.")
 
+        saison = await resolve_season(saison)
         fichier = await load_data(ctx, view, saison, mode, self.time_mini)
         fichier.columns = [col.lower() for col in fichier.columns]
 
@@ -1342,7 +1345,7 @@ class Recordslol(Extension):
         'date_record',
         sub_cmd_description='Date des records',
         options=[
-            SlashCommandOption(name='saison', description='saison lol', type=interactions.OptionType.INTEGER, required=False, min_value=13, max_value=saison),
+            SlashCommandOption(name='saison', description='saison lol', type=interactions.OptionType.INTEGER, required=False, min_value=13),
             SlashCommandOption(name='mode', description='quel mode de jeu ?', type=interactions.OptionType.STRING, required=False, choices=[
                 SlashCommandChoice(name='ranked', value='RANKED'),
                 SlashCommandChoice(name='aram', value='ARAM'),
@@ -1355,8 +1358,9 @@ class Recordslol(Extension):
             ])
         ]
     )
-    async def date_record(self, ctx: SlashContext, saison: int = saison, mode: str = 'RANKED', view: str = 'global'):
+    async def date_record(self, ctx: SlashContext, saison: int = None, mode: str = 'RANKED', view: str = 'global'):
         await ctx.defer()
+        saison = await resolve_season(saison)
         fichier = await load_data(ctx, view, saison, mode, self.time_mini)
 
         base_cols = ['match_id', 'id_participant', 'riot_id', 'discord', 'champion', 'datetime']

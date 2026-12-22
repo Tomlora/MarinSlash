@@ -1,4 +1,5 @@
 import pandas as pd
+from fonctions.lol_season import resolve_season, season_activity
 from fonctions.gestion_bdd import (lire_bdd,
                                    sauvegarde_bdd,
                                    requete_perso_bdd,
@@ -10,7 +11,7 @@ import interactions
 from interactions import listen, Task, TimeTrigger
 from interactions import SlashCommandChoice, SlashCommandOption, Extension, SlashContext, slash_command
 from fonctions.permissions import isOwner_slash
-from utils.params import Version, saison, heure_aram
+from utils.params import Version, heure_aram
 from utils.emoji import emote_rank_discord
 from utils.lol import label_tier
 from interactions.ext.paginators import Paginator
@@ -47,9 +48,11 @@ class Aram(Extension):
                            required=False)])
     async def ladder_aram(self,
                           ctx: SlashContext,
-                          season : int = saison,
+                          season : int = None,
                           ):
 
+        await ctx.defer(ephemeral=False)
+        season = await resolve_season(season)
         suivi_aram = lire_bdd_perso(
             f'''SELECT ranked_aram_s{season}.*, tracker.id_compte, tracker.riot_id from ranked_aram_s{season}
             INNER JOIN tracker on tracker.id_compte = ranked_aram_s{season}.index
@@ -57,7 +60,8 @@ class Aram(Extension):
             index_col='id_compte',
             format='dict')
 
-        await ctx.defer(ephemeral=False)
+        if not suivi_aram:
+            return await ctx.send("Aucune partie ARAM classée pour cette saison.")
 
         df = pd.DataFrame.from_dict(suivi_aram)
         df = df.transpose().reset_index()
@@ -158,6 +162,10 @@ class Aram(Extension):
         await paginator.send(ctx)
 
     async def update_aram24h(self):
+        async with season_activity():
+            await self._update_aram24h(await resolve_season())
+
+    async def _update_aram24h(self, saison):
         data = get_data_bdd(f'''SELECT DISTINCT tracker.server_id from tracker 
                     INNER JOIN channels_module on tracker.server_id = channels_module.server_id
                     where channels_module.league_aram = true and tracker.banned = false''').fetchall()
@@ -311,11 +319,13 @@ class Aram(Extension):
             await ctx.defer(ephemeral=False)
             
              
-            nb_row = requete_perso_bdd(f'''UPDATE ranked_aram_s{saison}
-                SET wins = wins + :wins, lp = lp + :lp, losses = losses + :losses, games = wins + losses
-                WHERE index = (SELECT id_compte from tracker where riot_id = :riot_id and riot_tagline = :riot_tag);''',
-                {'wins': victoire, 'lp': lp, 'losses': defaite, 'riot_id': riot_id.lower(), 'riot_tag': riot_tag.upper()},
-                get_row_affected=True)
+            async with season_activity():
+                saison = await resolve_season()
+                nb_row = requete_perso_bdd(f'''UPDATE ranked_aram_s{saison}
+                    SET wins = wins + :wins, lp = lp + :lp, losses = losses + :losses, games = wins + losses
+                    WHERE index = (SELECT id_compte from tracker where riot_id = :riot_id and riot_tagline = :riot_tag);''',
+                    {'wins': victoire, 'lp': lp, 'losses': defaite, 'riot_id': riot_id.lower(), 'riot_tag': riot_tag.upper()},
+                    get_row_affected=True)
             
             
             if nb_row > 0:

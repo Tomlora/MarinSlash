@@ -3,6 +3,7 @@
 from typing import Any, Dict, List, Mapping, Tuple
 
 from fonctions.gestion_bdd import lire_bdd, lire_bdd_perso
+from fonctions.lol_lp import rank_change
 from utils.lol import dict_rankid
 from .image_modern_common import _as_float, _as_int, _safe_get
 
@@ -135,27 +136,10 @@ def _get_daily_stats(match: Any) -> Tuple[int, int, int]:
 
         classement_old = f"{tier_old} {rank_old}".strip()
         classement_new = f"{tier_new} {rank_new}".strip()
-        apex = {"MASTER I", "GRANDMASTER I", "CHALLENGER I"}
-
-        old_rank_id = dict_rankid.get(classement_old)
-        new_rank_id = dict_rankid.get(classement_new)
-
-        if old_rank_id is None or new_rank_id is None or old_rank_id == new_rank_id:
+        if match.thisQ in ("ARAM", "CLASH ARAM"):
             lp_24h = lp_new - lp_old
-        elif old_rank_id > new_rank_id:
-            # Rétrogradation : valeur nette négative.
-            difrank = old_rank_id - new_rank_id
-            if classement_old in apex:
-                lp_24h = lp_new - lp_old
-            else:
-                lp_24h = -((100 * difrank) + lp_old - lp_new)
         else:
-            # Promotion : valeur nette positive.
-            difrank = new_rank_id - old_rank_id
-            if classement_old in apex:
-                lp_24h = lp_new - lp_old
-            else:
-                lp_24h = (100 * difrank) - lp_old + lp_new
+            lp_24h = rank_change(classement_old, lp_old, classement_new, lp_new, dict_rankid).lp
 
         return max(0, wins), max(0, losses), lp_24h
     except Exception:

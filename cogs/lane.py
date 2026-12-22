@@ -10,6 +10,7 @@ from interactions import (
     slash_command,
 )
 
+from fonctions.lol_season import resolve_season
 from fonctions.autocomplete import autocomplete_riotid
 from fonctions.gestion_bdd import get_tag, lire_bdd_perso
 from fonctions.match.lane_domination import (
@@ -19,7 +20,7 @@ from fonctions.match.lane_domination import (
     lane_domination_sql,
 )
 from utils.emoji import emote_champ_discord
-from utils.params import Version, saison
+from utils.params import Version
 
 
 ELIGIBLE_ROLES = {"TOP", "MID", "ADC"}
@@ -347,7 +348,7 @@ class LaneAnalysis(Extension):
             riot_id,
             riot_tag,
             mode,
-            int(match.get("season") or saison),
+            int(await resolve_season(match.get("season"))),
         )
         if not history.empty:
             scores = pd.to_numeric(
@@ -389,12 +390,12 @@ class LaneAnalysis(Extension):
         self,
         ctx: SlashContext,
         mode: str = "RANKED",
-        season: int = saison,
+        season: int = None,
         scope: str = "server",
     ):
         await ctx.defer(ephemeral=False)
         mode = str(mode or "RANKED").upper()
-        season = saison if season is None else int(season)
+        season = int(await resolve_season(season))
         scope = str(scope or "server").lower()
 
         # Garde serveur en plus des choices Discord : même un appel forgé ne peut

@@ -2,6 +2,7 @@
 from interactions import SlashCommandOption, Extension, SlashContext, SlashCommandChoice, Task, IntervalTrigger, slash_command
 import interactions
 import pandas as pd
+from fonctions.lol_season import resolve_season
 from fonctions.gestion_bdd import lire_bdd_perso, get_tag
 from fonctions.autocomplete import autocomplete_riotid
 import numpy as np
@@ -20,7 +21,6 @@ from sklearn.ensemble import RandomForestRegressor
 import random
 
 
-saison = int(lire_bdd_perso('select * from settings', format='dict', index_col='parametres')['saison']['value'])
 
 async def export_as_image(df, ctx : SlashContext, content=None):
     dfi.export(df, 'image.png', max_cols=-1,
@@ -230,10 +230,11 @@ class AnalyseLoLSeason(Extension):
                       riot_id2: str= None,
                       riot_tag2: str=None,
                     #   mode:str,
-                      saison = saison,
+                      saison = None,
                       split = None,
                       nbgames = None,
                       nbjours = None):
+        saison = await resolve_season(saison)
 
 
         dict_points = {'F': 0,
@@ -739,8 +740,9 @@ class AnalyseLoLSeason(Extension):
                       riot_id2: str= None,
                       riot_tag2: str=None,
                     #   mode:str,
-                      saison = saison,
+                      saison = None,
                       nbjours = None):
+        saison = await resolve_season(saison)
 
         df = lire_bdd_perso(f'''select suivi_rank.*, tracker.riot_id, tracker.riot_tagline from suivi_rank
                        inner join tracker on suivi_rank.index = tracker.id_compte
@@ -1066,6 +1068,7 @@ class AnalyseLoLSeason(Extension):
                       riot_id: str,
                       riot_tag:str = None,
                       nbjours = 30):
+        saison = await resolve_season()
 
 
         
