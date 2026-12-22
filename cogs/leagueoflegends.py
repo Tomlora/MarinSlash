@@ -57,6 +57,7 @@ from fonctions.match.records_display import RecordsCollector, records_check3
 from fonctions.match.records_ui import _champion_icon, add_featured_records, make_open_button, save_record_snapshot, load_record_snapshot
 from fonctions.match.records_preferences import load_account_preferences, filter_records
 from fonctions.match.match_views import make_match_buttons, load_match
+from fonctions.match.recap_details import load_encounters
 from fonctions.match.recap_fields import add_recap_analysis
 
 from utils.lol import label_rank, label_tier, dict_rankid
@@ -1015,7 +1016,10 @@ class LeagueofLegends(Extension):
                 if saved_records and not filter_records(records_collector, preferences).is_empty():
                     records_button = make_open_button(match_info.last_match, id_compte)
             if match_saved:
-                records_button = make_match_buttons(match_info.last_match, id_compte, records_button)
+                records_button = make_match_buttons(
+                    match_info.last_match, id_compte, records_button,
+                    encounter_count=getattr(match_info, "encounter_count", 0) if match_info.thisQ == "RANKED" else 0,
+                )
 
             objectives = (None, None)
             lobby = []
@@ -1803,8 +1807,16 @@ class LeagueofLegends(Extension):
         except Exception:
             traceback.print_exc()  # Le récap sauvegardé reste consultable.
         try:
-            if await asyncio.to_thread(load_match, match_id, joueur) is not None:
-                records_button = make_match_buttons(match_id, joueur, records_button)
+            saved_match = await asyncio.to_thread(load_match, match_id, joueur)
+            if saved_match is not None:
+                count = 0
+                if saved_match.get("mode") == "RANKED":
+                    try:
+                        encounters = await asyncio.to_thread(load_encounters, match_id, joueur)
+                        count = len(encounters.get("players", []))
+                    except Exception:
+                        traceback.print_exc()  # Garder les autres boutons si l'historique manque.
+                records_button = make_match_buttons(match_id, joueur, records_button, encounter_count=count)
         except Exception:
             traceback.print_exc()
         challenge_snapshot = await recap_snapshot(joueur, None, match_id)

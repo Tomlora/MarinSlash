@@ -5,6 +5,7 @@ from io import BytesIO
 from threading import Lock
 from .score_explanations import build_dimension_explanations, explanation_fields, score_calculation_text
 from .player_profiles import snapshot_players
+from .encounters import snapshot_encounters
 from .map_view import snapshot_for_match
 from .jungle_proximity import snapshot_for_match as proximity_snapshot
 from .gold_player_views import snapshot_for_match as gold_players_snapshot, render_roles, render_players, reference_player
@@ -126,6 +127,7 @@ def snapshot(match_info):
 
 def save_recap_details(match_info):
     """Un échec de cette sauvegarde optionnelle ne bloque jamais le récap."""
+    match_info.encounter_count = 0
     try:
         data = snapshot(match_info)
         data["players"] = snapshot_players(match_info)
@@ -134,6 +136,13 @@ def save_recap_details(match_info):
         radar = radar_snapshot(match_info)
         if radar is not None:
             data["radar"] = radar
+        if getattr(match_info, "thisQ", None) == "RANKED":
+            try:
+                encounters = snapshot_encounters(match_info, rows)
+                if encounters is not None:
+                    data["encounters"] = encounters
+            except Exception:
+                log.warning("Historique des rencontres indisponible pour %s", match_info.last_match, exc_info=True)
         if not any(data.values()):
             return False
         requete_perso_bdd(SCHEMA)
@@ -142,7 +151,10 @@ def save_recap_details(match_info):
         requete_perso_bdd(
             """INSERT INTO match_recap_details AS prev (match_id, joueur, data)
                VALUES (:match_id, :joueur, CAST(:data AS JSONB))
-               ON CONFLICT (match_id, joueur) DO UPDATE SET data = CASE
+               ON CONFLICT (match_id, joueur) DO UPDATE SET data =
+                 (CASE WHEN prev.data ? 'encounters' AND NOT (EXCLUDED.data ? 'encounters')
+                       THEN jsonb_build_object('encounters', prev.data->'encounters')
+                       ELSE CAST('{}' AS jsonb) END) || CASE
                  WHEN NOT (EXCLUDED.data ? 'radar') AND prev.data ? 'radar'
                    THEN EXCLUDED.data || jsonb_build_object('radar', prev.data->'radar')
                  WHEN prev.data#>>'{radar,version}' = EXCLUDED.data#>>'{radar,version}'
@@ -155,11 +167,22 @@ def save_recap_details(match_info):
             {"match_id": match_info.last_match, "joueur": int(match_info.id_compte),
              "data": json.dumps(data, ensure_ascii=False, allow_nan=False)},
         )
+        match_info.encounter_count = len(data.get("encounters", {}).get("players", []))
         return True
     except Exception:
         log.exception("Sauvegarde des détails du récap impossible pour %s / compte %s",
                       match_info.last_match, match_info.id_compte)
         return False
+
+
+def load_encounters(match_id, joueur):
+    """Relire uniquement le bilan de ce compte, même après un redémarrage du bot."""
+    found = rows(
+        """SELECT data->'encounters' AS encounters FROM match_recap_details
+           WHERE match_id = :match_id AND joueur = :joueur""",
+        {"match_id": match_id, "joueur": int(joueur)},
+    )
+    return object_data(found[0]["encounters"]) if found and found[0]["encounters"] else {}
 
 
 def load_details(match_id, joueur):
