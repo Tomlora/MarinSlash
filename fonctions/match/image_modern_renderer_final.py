@@ -416,7 +416,7 @@ def _draw_team_panel(
             player_name = _safe_get(match.thisRiotIdListe, i, "") or _safe_get(
                 match.thisPseudoListe, i, "Inconnu"
             )
-            badge = draw_profile_badge(draw, match, i, center_y)
+            badge = draw_profile_badge(draw, match, i, center_y, row_fill[:3])
             rendered_name = _fit_text(draw, player_name, _font(19), 163 if badge else 205)
             _draw_text(draw, (101, center_y - 2), rendered_name, _font(19), PALETTE.text, anchor="lm")
 

@@ -8,7 +8,7 @@ from .image_modern_common import (
     HEIGHT, MARGIN, PALETTE, WIDTH, _as_float, _as_int, _draw_progress_bar,
     _draw_text, _fit_text, _font, _format_compact, _format_duration,
     _grade_from_rank, _gradient_background, _paste_with_alpha, _rounded_icon, _safe_get,
-    draw_duo, draw_profile_badge,
+    draw_duo, draw_profile_badge, mix, readable,
 )
 from .image_modern_data import (
     _get_daily_stats, _get_player_summary, _get_rank, _participant_rank_text,
@@ -19,7 +19,7 @@ from .image_modern_renderer_final import _dragon_badge
 from .image_modern_renderer_polish import (
     _format_average_rank, _format_signed_gold, _gold_diff_for_index, _team_average_rank,
 )
-from .image_modern2027_theme import RecapTheme, load_theme, mix, readable
+from .image_modern2027_theme import RecapTheme, load_theme
 from .scoring_inputs import game_minutes, tracked_index
 
 
@@ -303,7 +303,7 @@ class _Recap:
                 self.label(119, cy, _format_signed_gold(diff), 16, pos if diff > 0 else neg if diff < 0 else muted)
             name = _safe_get(m.thisRiotIdListe, i, "") or _safe_get(m.thisPseudoListe, i, "Inconnu")
             name_x = 158 if ally else 101
-            badge = draw_profile_badge(self.draw, m, i, cy)
+            badge = draw_profile_badge(self.draw, m, i, cy, bg)
             self.label(name_x, cy-2, name, 18 if ally else 19,
                        readable(accent, bg) if i == self.player_index else text, "lm",
                        limit=264-name_x if badge else (160 if ally else 205))
