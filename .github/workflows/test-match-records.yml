@@ -3,6 +3,8 @@ name: Tests MatchLoL records
 on:
   push:
     paths:
+      - "fonctions/proplay_manual.py"
+      - "tests/test_proplay_manual.py"
       - "fonctions/match/image.py"
       - "fonctions/match/pro_team_logos.py"
       - "img/pro_teams.*"
@@ -54,6 +56,8 @@ on:
       - ".github/workflows/test-match-records.yml"
   pull_request:
     paths:
+      - "fonctions/proplay_manual.py"
+      - "tests/test_proplay_manual.py"
       - "fonctions/match/image.py"
       - "fonctions/match/pro_team_logos.py"
       - "img/pro_teams.*"
@@ -130,7 +134,11 @@ jobs:
         with:
           python-version: "3.11"
       - run: python -m pip install --upgrade pip
-      - run: python -m pip install pytest pandas Pillow matplotlib discord-py-interactions==5.13.2 'psycopg[binary]'
+      - run: python -m pip install pytest pandas Pillow matplotlib sqlalchemy discord-py-interactions==5.13.2 'psycopg[binary]'
+      - name: Validate manual roles and Riot IDs
+        env:
+          API_SQL: "sqlite:///:memory:"
+        run: python -m pytest -q tests/test_proplay_manual.py
       - name: Compile changed MatchLoL modules
         run: python -m py_compile fonctions/match/detection.py fonctions/match/recap_fields.py fonctions/match/matchlol.py fonctions/match/gold_player_views.py fonctions/match/jungle_proximity.py cogs/lol_match_map.py fonctions/match/map_view.py fonctions/match/player_profiles.py fonctions/match/external_data.py cogs/leagueoflegends.py cogs/lol_records.py cogs/settings_records.py cogs/lol_match_views.py fonctions/match/records_ui.py fonctions/match/records_preferences.py fonctions/match/match_views.py fonctions/match/recap_details.py fonctions/match/save_data.py
       - name: Test all offline scenarios and Discord size limits
