@@ -131,6 +131,28 @@ def test_encounter_button_count_and_player_choices_use_native_discord_components
             assert [o["value"] for o in menu["options"] if o.get("default")] == ["8"]
 
 
+def test_encounter_game_links_fit_discord_and_use_distinct_navigation_buttons():
+    games = [dict(match_id=f"EUW1_{10**19+i}", date=1780000000-i, id_participant=9,
+                  won=True, together=False) for i in range(101)]
+    for count in (1, 5, 6, 101):
+        data = dict(tracked="Rivage#FR", players=[dict(
+            name="Nova#EUW", total=count, games=games[:count], last_seen=games[0]["date"],
+            ally_wins=0, ally_losses=0, enemy_wins=count, enemy_losses=0, by_name=0,
+        )])
+        embed, controls = VIEW_COG.encounter_response(data, "EUW1_123", 5, 0)
+        field = embed.to_dict()["fields"][-1]
+        assert len(field["value"]) <= 1024
+        assert field["value"].count("https://www.leagueofgraphs.com/") == min(count, 5)
+        assert len(controls) == 1
+        buttons = controls[0].to_dict()["components"]
+        assert buttons[-1]["custom_id"] == "lolview_close"
+        assert len(buttons) == (3 if count > 5 else 1)
+        for button in buttons[:-1]:
+            assert len(button["custom_id"]) <= 100
+            assert VIEW_COG.ENCOUNTER_PAGE_RE.fullmatch(button["custom_id"])
+            assert not VIEW_COG.PAGE_RE.fullmatch(button["custom_id"])
+
+
 def test_reloaded_recap_sends_existing_views_and_challenges_together():
     """Exécuter le vrai handler de rejeu, en isolant les accès SQL/fichiers."""
     import ast

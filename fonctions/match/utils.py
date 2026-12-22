@@ -8,6 +8,12 @@ from collections import Counter
 from PIL import ImageFont
 
 
+def leagueofgraphs_url(match_id, participant_index=None):
+    """Lien du récap EUW, avec l'index Riot du joueur suivi dans cette partie."""
+    url = f"https://www.leagueofgraphs.com/fr/match/euw/{match_id[5:]}"
+    return url if participant_index is None else f"{url}#{int(participant_index) + 1}"
+
+
 def mode(lst):
     """
     Trouve le(s) mode(s) d'une liste (valeur(s) la/les plus fréquente(s)).

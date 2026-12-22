@@ -15,7 +15,7 @@ from .riot_api import (
     get_summonerinfo_by_puuid, get_list_matchs_with_me,
     get_match_detail, get_match_timeline, get_data_rank
 )
-from .utils import fix_temps, dict_data
+from .utils import fix_temps, dict_data, leagueofgraphs_url
 
 warnings.simplefilter(action='ignore', category=FutureWarning)
 pd.options.mode.chained_assignment = None
@@ -735,9 +735,7 @@ class MatchLolBase:
         except ZeroDivisionError:
             self.trade_efficience = 0
             
-        url_match = self.last_match[5:]
-        url_participant = int(self.thisId) + 1   
-        self.url_game = f'https://www.leagueofgraphs.com/fr/match/euw/{url_match}#{url_participant}'
+        self.url_game = leagueofgraphs_url(self.last_match, self.thisId)
     
         self.thisStats = await get_data_rank(self.session, self.puuid)
         self._profil_ranked()

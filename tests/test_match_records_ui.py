@@ -801,6 +801,7 @@ def test_encounters_open_privately_and_edit_only_the_same_response(monkeypatch):
     assert reply["ephemeral"] is True
     assert "Rivage#FR" in reply["embeds"].description and "4 rencontres" in reply["embeds"].description
     assert "Riot ID complet" in reply["embeds"].footer
+    assert "Liste indisponible" in reply["embeds"].footer
     select = RecordingContext(reply["components"][0].components[0].custom_id)
     select.values = ["1"]
     asyncio.run(cog.on_encounter(select))
@@ -816,6 +817,54 @@ def test_encounters_open_privately_and_edit_only_the_same_response(monkeypatch):
     rows.clear()
     asyncio.run(cog.on_open(ctx))
     assert ctx.calls[-1][2]["components"] == [] and ctx.calls[-1][2]["ephemeral"]
+
+
+def test_encounter_pages_keep_the_player_and_reset_on_selection(monkeypatch):
+    def player(name, first):
+        games = [dict(match_id=f"EUW1_{first-i}", id_participant=i % 10, date=1780000000-i*3600,
+                      won=i % 2 == 0, together=True) for i in range(11)]
+        return dict(name=name, total=11, last_seen=games[0]["date"], games=games,
+                    ally_wins=6, ally_losses=5, enemy_wins=0, enemy_losses=0, by_name=0)
+
+    data = dict(tracked="Rivage#FR", players=[player("Nova#EUW", 111), player("Brume#FR", 211)])
+    monkeypatch.setattr(VIEW_COG, "load_encounters", lambda match, account: data)
+    cog = VIEW_COG.LolMatchViews.__new__(VIEW_COG.LolMatchViews)
+
+    def edit(callback, custom_id, values=None):
+        ctx = RecordingContext(custom_id)
+        ctx.values = values
+        asyncio.run(callback(ctx))
+        assert ctx.calls[0] == ("defer", {"edit_origin": True})
+        assert ctx.calls[-1][0] == "edit_origin"
+        reply = ctx.calls[-1][1]
+        menu, nav = reply["components"]
+        return reply["embeds"].fields[-1], menu.components[0], nav.components
+
+    field, menu, buttons = edit(cog.on_encounter, "lolview_encounter_EUW1_123_5", ["1"])
+    assert "1/3" in field.name and "211#1" in field.value and "207#5" in field.value
+    assert buttons[0].disabled and not buttons[1].disabled
+    lines = field.value.splitlines()
+    for page in [2, 3]:
+        field, menu, buttons = edit(cog.on_encounter_page, buttons[1].custom_id)
+        assert f"{page}/3" in field.name and menu.options[1].default
+        lines.extend(field.value.splitlines())
+    assert len(lines) == 11 and buttons[1].disabled and not buttons[0].disabled
+    for i, line in enumerate(lines):
+        assert f"(https://www.leagueofgraphs.com/fr/match/euw/{211-i}#{i%10+1})" in line
+    field, menu, buttons = edit(cog.on_encounter_page, buttons[0].custom_id)
+    assert "2/3" in field.name and menu.options[1].default
+    field, menu, buttons = edit(cog.on_encounter, menu.custom_id, ["0"])
+    assert "1/3" in field.name and menu.options[0].default and "111#1" in field.value
+
+
+def test_encounter_links_only_use_valid_euw_games_and_historical_participants():
+    game = dict(match_id="EUW1_234", date=1780000000, won=False, together=False)
+    for index in (None, -1, 10, "invalid"):
+        line = VIEW_COG.encounter_game_line(dict(game, id_participant=index))
+        assert "Défaite · Adversaires" in line and line.endswith("/euw/234)")
+    for match_id in (None, "NA1_234", "EUW1_123) [autre](https://exemple.fr", "EUW1_"):
+        line = VIEW_COG.encounter_game_line(dict(game, match_id=match_id))
+        assert "Lien indisponible" in line and "https" not in line
 
 
 def test_match_view_callbacks_acknowledge_then_respond_and_handle_errors():
