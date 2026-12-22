@@ -28,7 +28,9 @@ HISTORY_SQL = """
         SELECT * FROM jsonb_to_recordset(CAST(:lobby AS jsonb))
         AS p(slot integer, puuid text, account text)
     ), history AS (
-        SELECT m.match_id, min(m.date) AS played, bool_and(m.victoire) AS won
+        SELECT m.match_id, min(m.date) AS played, bool_and(m.victoire) AS won,
+               CASE WHEN min(m.id_participant) = max(m.id_participant)
+                    THEN min(m.id_participant) END AS id_participant
         FROM matchs m
         WHERE m.joueur = :joueur AND m.mode = 'RANKED' AND m.match_id <> :match_id
           AND m.date < (
@@ -55,14 +57,18 @@ HISTORY_SQL = """
            count(*) FILTER (WHERE together AND NOT won) AS ally_losses,
            count(*) FILTER (WHERE NOT together AND won) AS enemy_wins,
            count(*) FILTER (WHERE NOT together AND NOT won) AS enemy_losses,
-           count(*) FILTER (WHERE by_name) AS by_name
+           count(*) FILTER (WHERE by_name) AS by_name,
+           jsonb_agg(jsonb_build_object(
+               'match_id', match_id, 'id_participant', id_participant,
+               'date', played, 'won', won, 'together', together
+           ) ORDER BY played DESC, match_id DESC) AS games
     FROM meetings JOIN history USING (match_id)
     GROUP BY slot ORDER BY total DESC, last_seen DESC, slot
 """
 
 
 def snapshot_encounters(match, read):
-    """Les clés de rapprochement restent dans la requête, seul le bilan est sauvegardé."""
+    """Conserver les parties du bilan, sans sauvegarder les PUUID."""
     ids = match.thisPuuidListe
     if not match.puuid or ids.count(match.puuid) != 1:
         return None
@@ -92,5 +98,7 @@ def snapshot_encounters(match, read):
     players = []
     for row in rows:
         name = names[int(row["slot"])]
-        players.append({"name": name, **{k: int(v) for k, v in row.items() if k != "slot"}})
+        games = row["games"]
+        counts = {k: int(v) for k, v in row.items() if k not in ("slot", "games")}
+        players.append({"name": name, **counts, "games": json.loads(games) if isinstance(games, str) else games})
     return {"tracked": names[tracked], "players": players}
