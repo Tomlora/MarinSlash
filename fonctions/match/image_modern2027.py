@@ -7,7 +7,8 @@ from PIL import Image, ImageDraw, ImageFont
 from .image_modern_common import (
     HEIGHT, MARGIN, PALETTE, WIDTH, _as_float, _as_int, _draw_progress_bar,
     _draw_text, _fit_text, _font, _format_compact, _format_duration,
-    _grade_from_rank, _gradient_background, _paste_with_alpha, _rounded_icon, _safe_get, draw_profile_badge,
+    _grade_from_rank, _gradient_background, _paste_with_alpha, _rounded_icon, _safe_get,
+    draw_duo, draw_profile_badge,
 )
 from .image_modern_data import (
     _get_daily_stats, _get_player_summary, _get_rank, _participant_rank_text,
@@ -296,6 +297,7 @@ class _Recap:
                 return neg if values[row] == min(values) else text
 
             self.icon(f"champ_{i}", 43, cy-21, 42, 8)
+            draw_duo(self.canvas, m, i, cy)
             if ally:
                 diff = _gold_diff_for_index(m, i)
                 self.label(119, cy, _format_signed_gold(diff), 16, pos if diff > 0 else neg if diff < 0 else muted)

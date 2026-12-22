@@ -110,8 +110,35 @@ def match_number(value):
     return number if number.isdecimal() and number.strip("0") else None
 
 
+def _past_side(row, source, name, tag):
+    """Les deux comptes doivent pouvoir retrouver leur camp indépendamment."""
+    if source == "U.GG":
+        # Le résumé est propre au compte interrogé. Deux alliés ont le même
+        # résultat dans un match terminé. Écarter les remakes et les valeurs nulles.
+        if (row.get("queueType") == "ranked_solo_5x5"
+                and (count(row.get("matchDuration")) or 0) >= 300
+                and isinstance(row.get("win"), bool)):
+            return row["win"]
+        return None
+    participants = row.get("participants")
+    if not name or not tag or not isinstance(participants, list):
+        return None
+    sides = [p.get("team") for p in participants if isinstance(p, dict)
+             and str(p.get("gameName")).casefold() == name.casefold()
+             and str(p.get("tagLine")).casefold() == tag.casefold()]
+    if len(sides) != 1 or sides[0] in (None, ""):
+        return None
+    teams = row.get("teams")
+    if isinstance(teams, list) and any(
+        isinstance(t, dict) and t.get("id") == sides[0] and t.get("result") in ("WON", "LOST")
+        for t in teams
+    ):
+        return sides[0]
+    return None
+
+
 def capture_history(match, index, rows, source):
-    """Vérifier que le match analysé figure déjà dans l'historique du compte."""
+    """Les deux API renvoient les parties de Solo/Duo de la plus récente à la plus ancienne."""
     if getattr(match, "thisQ", None) != "RANKED" or not isinstance(rows, list):
         return
     item = profile(match, index, source)
@@ -119,9 +146,25 @@ def capture_history(match, index, rows, source):
     if item is None or not current:
         return
     field = "id" if source == "Mobalytics" else "matchId"
-    item["current_recorded"] = any(
-        match_number(row.get(field)) == current for row in rows if isinstance(row, dict)
-    )
+    item["current_recorded"] = False
+    # Information éphémère, exclue de snapshot_players. Ne pas conserver les dix rosters.
+    recent = item["recent_sides"] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        number = match_number(row.get(field))
+        if number == current:
+            item["current_recorded"] = True
+            continue
+        # Si ce récap est régénéré, les parties plus récentes ne doivent pas compter.
+        if not item["current_recorded"] or not number:
+            continue
+        if number not in recent and len(recent) >= 10:
+            break
+        side = _past_side(row, source, match.thisRiotIdListe[index], match.thisRiotTagListe[index])
+        if number in recent and recent[number] != side:
+            side = None
+        recent[number] = side
 
 
 def ranked_signals(match, index, role):

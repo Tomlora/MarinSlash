@@ -410,6 +410,26 @@ def test_ranked_badges_only_use_the_name_area(modules, style):
     assert unmarked.tobytes() == asyncio.run(render(m)).tobytes()
 
 
+@pytest.mark.parametrize("style", ["modern", "default", "light"])
+def test_duo_markers_are_paired_and_stay_inside_the_portrait_area(modules, style):
+    selector, current, _ = modules
+    m = sample()
+    if style == "light":
+        m.get_theme = AsyncMock(return_value=theme())
+    render = selector.build_modern_recap if style == "modern" else current.build_modern2027_recap
+    m.profile_badges = {1: "first"}
+    before = asyncio.run(render(m)).convert("RGB")
+    m.duo_badges = {1: 1, 4: 1, 5: 2, 9: 2}
+    after = asyncio.run(render(m)).convert("RGB")
+    diff = ImageChops.difference(before, after)
+    assert diff.getbbox()[0] >= 28 and diff.getbbox()[2] <= 62
+    for start, first, last in [(278 if style == "modern" else 326, 1, 4),
+                                (608 if style == "modern" else 646, 0, 4)]:
+        for i in range(5):
+            cy = start + 71 + 52*i
+            assert bool(diff.crop((28, cy-26, 62, cy+26)).getbbox()) == (i in (first, last))
+
+
 def test_legacy_pro_column_keeps_all_six_items_aligned(modules, tmp_path):
     _, _, db = modules
     legacy = importlib.import_module("_test_recap_2027.image")
@@ -418,6 +438,7 @@ def test_legacy_pro_column_keeps_all_six_items_aligned(modules, tmp_path):
     m.pro_teams = {1: "Solary"}
     m.streamers = {2}
     m.profile_badges = {0: "otp"}
+    m.duo_badges = {0: 1, 1: 1}
     m.thisPosition, m.thisWinrateStat = "JUNGLE", 53
     m.version = {"n": dict(item="", profileicon="", champion="")}
     m.liste_ban, m.mastery_level, m.moba_ok = [], [10] * 10, False
@@ -439,6 +460,7 @@ def test_legacy_pro_column_keeps_all_six_items_aligned(modules, tmp_path):
         assert page.getpixel((3008, 445))[:3] == theme()[1]
         assert page.getpixel((3008, 545))[:3] != theme()[3]
         assert page.getpixel((645, 441))[:3] == (255, 212, 119)
+        assert page.getpixel((612, 441))[:3] == page.getpixel((612, 541))[:3]
         assert (145, 70, 255) in set(page.convert("RGB").crop((2976, 613, 3040, 677)).getdata())
 
 

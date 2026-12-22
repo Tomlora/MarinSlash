@@ -63,6 +63,30 @@ inconnus, les deux derniers badges restent donc des estimations.
 
 ![Les quatre badges sur une partie fictive, en sombre et en clair](ranked_profils.png)
 
+## Duos probables en RANKED
+
+Deux partenaires possibles partagent un numéro et une couleur. Le repère se
+trouve au coin du portrait dans les formats modernes et après le pseudo en
+`legacy` pour laisser visible la maîtrise. L'analyse Discord donne leurs noms
+et le nombre de parties précédentes jouées ensemble.
+
+Le bot compare les historiques Solo/Duo déjà téléchargés pour les séries de
+victoires. Il attend que le match soit présent pour chacun, puis examine les
+dix parties distinctes qui précèdent ce match dans chaque historique. Le match
+courant et les éventuelles parties ultérieures sont exclus.
+
+* Les deux joueurs doivent être alliés sur le récap et avoir au moins quatre
+  parties communes, toutes jouées dans le même camp. Avec Mobalytics, le bot
+  retrouve le camp par Riot ID complet. Avec U.GG, il compare le résultat des
+  deux comptes sur le même identifiant de partie, hors parties de moins de cinq minutes.
+* Un camp indéterminé sur un match commun, une opposition ou plusieurs partenaires
+  plausibles pour un même joueur empêchent l'affichage de cette paire.
+* Une rencontre répétée peut venir du matchmaking. Le bot ne connaît pas la
+  composition du groupe à l'entrée en file. Ces rapprochements restent en
+  mémoire pour le récap, sans nouvelle requête ni écriture en base.
+
+![Deux duos fictifs sur le récap, en sombre et en clair](ranked_duos.png)
+
 ## Logos des équipes pro en RANKED
 
 L'analyse du lobby reconnaît les comptes EUW par leur Riot ID complet, tag inclus.

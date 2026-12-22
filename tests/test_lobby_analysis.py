@@ -106,6 +106,53 @@ def test_lobby_by_actual_role_with_shuffled_roster_and_partial_api(bot, match):
         assert len(visible) <= 48, line
 
 
+def test_probable_duos_cross_check_both_accounts_and_disambiguate_names(bot, match):
+    profile = sys.modules["fonctions.match.player_profiles"]
+    match.thisQ, match.last_match = "RANKED", "EUW1_55"
+    match.thisPuuidListe = [f"p{i}" for i in range(10)]
+    match.thisRiotIdListe[0] = match.thisRiotIdListe[7]
+    match.thisRiotTagListe[0] = "ALT"
+    for i in (0, 3, 5, 7):
+        rows = [dict(id=n, participants=[
+            dict(gameName=match.thisRiotIdListe[i].upper(), tagLine=match.thisRiotTagListe[i].lower(), team="BLUE"),
+            dict(gameName=match.thisRiotIdListe[i], tagLine="OTHER", team="RED"),
+        ], teams=[dict(id="BLUE", result="WON"), dict(id="RED", result="LOST")])
+            for n in (56, 55, 54, 53, 52, 52, 51)]
+        profile.capture_history(match, i, rows, "Mobalytics")
+    text = render(bot, match)
+    bot.db.lire_bdd_perso.assert_called_once()
+    assert match.duo_badges == {0: 1, 3: 1, 5: 2, 7: 2}
+    assert "DUOS PROBABLES" in text and text.count("4 parties ensemble") == 2
+    assert "HyperEvelynn#ALT + Marin" in text and "Fradrek + HyperEvelynn#EUW" in text
+    match.thisQ = "FLEX"
+    assert "DUOS" not in render(bot, match) and match.duo_badges == {}
+
+
+def test_ugg_duos_exclude_later_games_remakes_opponents_and_ambiguous_pairs(bot, match):
+    profile = sys.modules["fonctions.match.player_profiles"]
+    match.thisQ, match.last_match = "RANKED", "EUW1_55"
+    match.thisPuuidListe = [f"p{i}" for i in range(10)]
+    def history(i, ids, **changes):
+        rows = [dict(matchId=n, queueType="ranked_solo_5x5", matchDuration=1800, win=False) for n in ids]
+        rows[-1].update(changes)
+        profile.capture_history(match, i, rows, "U.GG")
+    def duos():
+        return bot.detection.probable_duos(match)
+    history(0, range(56, 39, -1))
+    assert list(match.player_profiles_raw["p0"]["recent_sides"]) == [str(n) for n in range(54, 44, -1)]
+    history(1, [56, 55, 54, 53, 52, 52, 44])
+    assert not duos()
+    for changes in (dict(win=True), dict(win=None), dict(queueType="flex"), dict(matchDuration=90)):
+        history(1, [55, 54, 53, 52, 51, 50], **changes)
+        assert not duos()
+    history(1, [54, 53, 52, 51])
+    assert not duos()  # le match courant n'est pas encore dans les historiques des deux comptes
+    history(1, [55, 54, 53, 52, 51])
+    assert duos() == [(0, 1, 4)]
+    history(2, [55, 54, 53, 52, 51])
+    assert not duos()
+
+
 def test_one_ranked_badge_per_row_but_all_signals_in_discord(bot, match):
     match.thisQ = "RANKED"
     match.thisPuuidListe = [f"p{i}" for i in range(10)]

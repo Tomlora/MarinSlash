@@ -187,6 +187,30 @@ def _fit_text(draw: ImageDraw.ImageDraw, text: Any, font, max_width: int) -> str
     return value + ellipsis
 
 
+@lru_cache(maxsize=8)
+def _duo_icon(number, scale):
+    """Un même numéro et une même couleur par paire, y compris sur fond clair."""
+    icon = Image.new("RGBA", (136, 96))
+    draw = ImageDraw.Draw(icon)
+    ink = "#0A1B31"
+    color = ("#85E9F9", "#FFD380", "#B3F5AF", "#E0C0FF")[number - 1]
+    draw.ellipse((4, 12, 76, 84), fill=ink)
+    draw.ellipse((12, 20, 68, 76), outline=color, width=8)
+    draw.ellipse((44, 4, 132, 92), fill=color, outline=ink, width=6)
+    draw.text((88, 47), str(number), font=_font(56), fill=ink, anchor="mm")
+    return icon.resize((34*scale, 24*scale), Image.Resampling.LANCZOS)
+
+
+def draw_duo(canvas, match, index, cy, *, legacy=False):
+    number = getattr(match, "duo_badges", {}).get(index)
+    if getattr(match, "thisQ", None) != "RANKED" or not number:
+        return False
+    # La maîtrise occupe déjà le portrait en legacy.
+    point = (558, cy-24) if legacy else (28, cy+1)
+    canvas.alpha_composite(_duo_icon(number, 2 if legacy else 1), point)
+    return True
+
+
 PROFILE_STYLES = {
     "otp": ("OTP", "#FFD477"),
     "first": ("1re", "#80EBC3"),

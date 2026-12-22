@@ -13,7 +13,7 @@ import pandas as pd
 from .riot_api import get_image
 from .pro_team_logos import player_logos
 from .image_modern2027_theme import readable
-from .image_modern_common import _fit_text, draw_profile_badge
+from .image_modern_common import _fit_text, draw_duo, draw_profile_badge
 from .utils import charger_font, range_value
 from fonctions.api_calls import getRanks
 
@@ -519,8 +519,10 @@ class ImageGenerationMixin:
             player_name = self.thisRiotIdListe[i] or ""
             if not player_name.strip():
                 player_name = self.thisPseudoListe[i]
-            if draw_profile_badge(d, self, i, initial_y + 28, legacy=True):
-                player_name = _fit_text(d, player_name, font, 365)
+            profile = draw_profile_badge(d, self, i, initial_y + 28, legacy=True)
+            duo = draw_duo(im, self, i, initial_y + 28, legacy=True)
+            if duo or profile:
+                player_name = _fit_text(d, player_name, font, 290 if duo else 365)
             d.text((x_name, initial_y), player_name, font=font, fill=fill)
 
             # rank
