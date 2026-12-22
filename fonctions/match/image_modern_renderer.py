@@ -12,7 +12,7 @@ from .image_modern_common import (
     _draw_progress_bar, _draw_text, _fit_text, _font, _format_compact,
     _format_duration, _grade_color, _grade_from_rank, _gradient_background,
     _kda_color, _load_image_safe, _metric_color, _paste_with_alpha,
-    _rounded_icon, _rounded_panel, _safe_get,
+    _rounded_icon, _rounded_panel, _safe_get, draw_duo,
 )
 from .image_modern_data import (
     _get_daily_stats, _get_player_local_index, _get_player_summary, _get_rank,
@@ -311,6 +311,7 @@ def _draw_team_panel(
 
         champ = _rounded_icon(assets[f"champ_{i}"], 42, 8)
         _paste_with_alpha(canvas, champ, (43, row_y + 5))
+        draw_duo(canvas, match, i, center_y)
 
         player_name = _safe_get(match.thisRiotIdListe, i, "") or _safe_get(match.thisPseudoListe, i, "Inconnu")
         name_color = PALETTE.ally if is_player else PALETTE.text

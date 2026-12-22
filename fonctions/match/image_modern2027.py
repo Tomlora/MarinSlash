@@ -8,6 +8,7 @@ from .image_modern_common import (
     HEIGHT, MARGIN, PALETTE, WIDTH, _as_float, _as_int, _draw_progress_bar,
     _draw_text, _fit_text, _font, _format_compact, _format_duration,
     _grade_from_rank, _gradient_background, _paste_with_alpha, _rounded_icon, _safe_get,
+    draw_duo, draw_profile_badge, mix, readable,
 )
 from .image_modern_data import (
     _get_daily_stats, _get_player_summary, _get_rank, _participant_rank_text,
@@ -18,7 +19,7 @@ from .image_modern_renderer_final import _dragon_badge
 from .image_modern_renderer_polish import (
     _format_average_rank, _format_signed_gold, _gold_diff_for_index, _team_average_rank,
 )
-from .image_modern2027_theme import RecapTheme, load_theme, mix, readable
+from .image_modern2027_theme import RecapTheme, load_theme
 from .scoring_inputs import game_minutes, tracked_index
 
 
@@ -296,12 +297,16 @@ class _Recap:
                 return neg if values[row] == min(values) else text
 
             self.icon(f"champ_{i}", 43, cy-21, 42, 8)
+            draw_duo(self.canvas, m, i, cy)
             if ally:
                 diff = _gold_diff_for_index(m, i)
                 self.label(119, cy, _format_signed_gold(diff), 16, pos if diff > 0 else neg if diff < 0 else muted)
             name = _safe_get(m.thisRiotIdListe, i, "") or _safe_get(m.thisPseudoListe, i, "Inconnu")
-            self.label(158 if ally else 101, cy-2, name, 18 if ally else 19,
-                       readable(accent, bg) if i == self.player_index else text, "lm", limit=160 if ally else 205)
+            name_x = 158 if ally else 101
+            badge = draw_profile_badge(self.draw, m, i, cy, bg)
+            self.label(name_x, cy-2, name, 18 if ally else 19,
+                       readable(accent, bg) if i == self.player_index else text, "lm",
+                       limit=264-name_x if badge else (160 if ally else 205))
             self.icon(f"tier_{i}", 329, cy-16, 32, 6)
             self.label(368, cy-1, _participant_rank_text(m, i), 14, muted, "lm", limit=103)
             self.label(486, cy, m.thisLevelListe[i], 19, text)

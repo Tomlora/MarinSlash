@@ -14,7 +14,7 @@ from fonctions.api_moba import (
 )
 from fonctions.gestion_bdd import lire_bdd_perso
 from .masteries import get_stat_champion_by_player
-from .player_profiles import capture_global, capture_champions, capture_roles
+from .player_profiles import capture_global, capture_champions, capture_roles, capture_history
 
 
 class ExternalDataMixin:
@@ -119,13 +119,6 @@ class ExternalDataMixin:
                                 (filtered['kills'] + filtered['assists']) / filtered['deaths'].replace(0, 1), 2
                             )
                             dict_data_stat = filtered.to_dict(orient='records')[0]
-                        else:
-                            dict_data_stat = {
-                                'championId': champ_name,
-                                'totalMatches': 1,
-                                'poids_games': 0,
-                                'winrate': 50
-                            }
                 except Exception:
                     dict_data_stat = ''
 
@@ -190,6 +183,7 @@ class ExternalDataMixin:
                         riot_tag,
                         top=20
                     )
+                    capture_history(self, i, match_history, "Mobalytics")
                     serie = detect_win_streak(match_history, self.thisRiotIdListe[i], self.thisRiotTagListe[i])
                     self.dict_serie[riot_id] = serie
                 except Exception:
@@ -383,7 +377,9 @@ class ExternalDataMixin:
 
             # Vérifie si self.df_data existe et contient les données attendues
             try:
-                self.df_data_match_history = pd.DataFrame(self.df_data['data']['fetchPlayerMatchSummaries']['matchSummaries'])
+                history = self.df_data['data']['fetchPlayerMatchSummaries']['matchSummaries']
+                capture_history(self, i, history, "U.GG")
+                self.df_data_match_history = pd.DataFrame(history)
                 self.df_data_match_history = self.df_data_match_history[self.df_data_match_history['queueType'] == 'ranked_solo_5x5'] # seuls les matchs classés
                 self.df_data_match_history['matchCreationTime'] = pd.to_datetime(self.df_data_match_history['matchCreationTime'], unit='ms')
 

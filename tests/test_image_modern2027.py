@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pandas as pd
 import pytest
-from PIL import Image, ImageChops, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -388,6 +388,68 @@ def test_streamers_share_the_last_column_with_teams(modules, style):
     assert not importlib.import_module("_test_recap_2027.pro_team_logos").player_logos(m, 40)
 
 
+@pytest.mark.parametrize("bg", [(7, 30, 57), (53, 20, 32), (17, 72, 119), (250, 250, 250),
+                                (210, 235, 250), (119, 119, 119), (165, 98, 42)])
+def test_profile_badges_use_row_tint_and_contrasting_text(modules, bg):
+    common = importlib.import_module("_test_recap_2027.image_modern_common")
+    for kind, (label, accent) in common.PROFILE_STYLES.items():
+        page = Image.new("RGB", (340, 52), bg)
+        draw = ImageDraw.Draw(page)
+        match = SimpleNamespace(thisQ="RANKED", profile_badges={0: kind})
+        assert common.draw_profile_badge(draw, match, 0, 26, bg)
+        fill = page.getpixel((295, 17))
+        assert fill == common.mix(bg, accent, .09)
+        ink = common.readable(accent, fill, minimum=4.5)
+        assert ink in set(page.crop((273, 16, 317, 37)).getdata())
+        low, high = sorted(map(common._luminance, (fill, ink)))
+        assert (high + .05) / (low + .05) >= 4.5
+        assert page.getpixel((271, 26)) == common.mix(bg, ink, .8)
+        assert page.getpixel((270, 26)) == bg
+        assert draw.textlength(label, font=common._font(14)) <= 40
+
+
+@pytest.mark.parametrize("style", ["modern", "default", "light"])
+def test_ranked_badges_only_use_the_name_area(modules, style):
+    selector, current, _ = modules
+    m = sample()
+    m.thisRiotIdListe = ["LongPlayerName16"] * 10
+    if style == "light":
+        m.get_theme = AsyncMock(return_value=theme())
+    render = selector.build_modern_recap if style == "modern" else current.build_modern2027_recap
+    before = asyncio.run(render(m)).convert("RGB")
+    m.profile_badges = {0: "otp", 1: "first", 6: "fill", 9: "smurf"}
+    after = asyncio.run(render(m)).convert("RGB")
+    diff = ImageChops.difference(before, after).getbbox()
+    assert diff[0] >= 101 and diff[2] <= 324
+    for i in m.profile_badges:
+        y = ((278, 608) if style == "modern" else (326, 646))[i // 5] + 71 + 52*(i % 5)
+        assert after.getpixel((275, y)) != before.getpixel((275, y))
+    m.thisQ = "FLEX"
+    unmarked = asyncio.run(render(m))
+    m.profile_badges = {}
+    assert unmarked.tobytes() == asyncio.run(render(m)).tobytes()
+
+
+@pytest.mark.parametrize("style", ["modern", "default", "light"])
+def test_duo_markers_are_paired_and_stay_inside_the_portrait_area(modules, style):
+    selector, current, _ = modules
+    m = sample()
+    if style == "light":
+        m.get_theme = AsyncMock(return_value=theme())
+    render = selector.build_modern_recap if style == "modern" else current.build_modern2027_recap
+    m.profile_badges = {1: "first"}
+    before = asyncio.run(render(m)).convert("RGB")
+    m.duo_badges = {1: 1, 4: 1, 5: 2, 9: 2}
+    after = asyncio.run(render(m)).convert("RGB")
+    diff = ImageChops.difference(before, after)
+    assert diff.getbbox()[0] >= 28 and diff.getbbox()[2] <= 62
+    for start, first, last in [(278 if style == "modern" else 326, 1, 4),
+                                (608 if style == "modern" else 646, 0, 4)]:
+        for i in range(5):
+            cy = start + 71 + 52*i
+            assert bool(diff.crop((28, cy-26, 62, cy+26)).getbbox()) == (i in (first, last))
+
+
 def test_legacy_pro_column_keeps_all_six_items_aligned(modules, tmp_path):
     _, _, db = modules
     legacy = importlib.import_module("_test_recap_2027.image")
@@ -395,6 +457,8 @@ def test_legacy_pro_column_keeps_all_six_items_aligned(modules, tmp_path):
     m.get_theme = AsyncMock(return_value=theme())
     m.pro_teams = {1: "Solary"}
     m.streamers = {2}
+    m.profile_badges = {0: "otp"}
+    m.duo_badges = {0: 1, 1: 1}
     m.thisPosition, m.thisWinrateStat = "JUNGLE", 53
     m.version = {"n": dict(item="", profileicon="", champion="")}
     m.liste_ban, m.mastery_level, m.moba_ok = [], [10] * 10, False
@@ -415,6 +479,9 @@ def test_legacy_pro_column_keeps_all_six_items_aligned(modules, tmp_path):
                 assert page.getpixel((2560 + slot * step + 64, y))[:3] == (255, 165, 0)
         assert page.getpixel((3008, 445))[:3] == theme()[1]
         assert page.getpixel((3008, 545))[:3] != theme()[3]
+        common = importlib.import_module("_test_recap_2027.image_modern_common")
+        assert page.getpixel((645, 441))[:3] == common.mix(theme()[1], common.PALETTE.warning, .09)
+        assert page.getpixel((612, 441))[:3] == page.getpixel((612, 541))[:3]
         assert (145, 70, 255) in set(page.convert("RGB").crop((2976, 613, 3040, 677)).getdata())
 
 

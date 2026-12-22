@@ -44,6 +44,52 @@ Pour revenir à l'ancien choix, utiliser la même requête avec `'modern'` ou
   éclaircir ou assombrir le texte pour le contraste. Si le thème est absent
   ou illisible, la palette bleu nuit de l'aperçu prend le relais.
 
+## Profils en RANKED
+
+Les trois formats réservent au plus un badge à droite du pseudo. Le contour
+fin et le fond teinté reprennent le style des notes MVP. La couleur du texte
+s'ajuste au fond de chaque ligne, y compris celle du joueur suivi, avec un
+contraste minimal de 4,5 pour 1. Les autres indications restent dans l'analyse
+Discord. Les règles suivent cet ordre de priorité.
+
+| Badge | Interprétation et conditions |
+|---|---|
+| OTP | Au moins 20 parties sur ce champion et plus de 70 % du total disponible. |
+| 1re | Une seule partie comptée sur ce champion et le match présent dans l'historique du compte. |
+| FILL? | Autofill probable. Sur plus de 30 parties, le poste joué diffère du poste principal et représente au plus 15 % du total. |
+| SM? | Smurf possible. Compte de niveau 30 à 60 et au moins 70 % de victoires sur 20 parties classées ou plus. |
+
+Les statistiques de Mobalytics ou U.GG sont associées au compte par PUUID.
+Le badge **1re** porte sur la période couverte par la source. Une ligne absente
+ne prouve rien. Le rôle choisi dans la file et le propriétaire du compte sont
+inconnus, les deux derniers badges restent donc des estimations.
+
+![Les quatre badges sur une partie fictive, en sombre et en clair](ranked_profils.png)
+
+## Duos probables en RANKED
+
+Deux partenaires possibles partagent un numéro et une couleur. Le repère se
+trouve au coin du portrait dans les formats modernes et après le pseudo en
+`legacy` pour laisser visible la maîtrise. L'analyse Discord donne leurs noms
+et le nombre de parties précédentes jouées ensemble.
+
+Le bot compare les historiques Solo/Duo déjà téléchargés pour les séries de
+victoires. Il attend que le match soit présent pour chacun, puis examine les
+dix parties distinctes qui précèdent ce match dans chaque historique. Le match
+courant et les éventuelles parties ultérieures sont exclus.
+
+* Les deux joueurs doivent être alliés sur le récap et avoir au moins quatre
+  parties communes, toutes jouées dans le même camp. Avec Mobalytics, le bot
+  retrouve le camp par Riot ID complet. Avec U.GG, il compare le résultat des
+  deux comptes sur le même identifiant de partie, hors parties de moins de cinq minutes.
+* Un camp indéterminé sur un match commun, une opposition ou plusieurs partenaires
+  plausibles pour un même joueur empêchent l'affichage de cette paire.
+* Une rencontre répétée peut venir du matchmaking. Le bot ne connaît pas la
+  composition du groupe à l'entrée en file. Ces rapprochements restent en
+  mémoire pour le récap, sans nouvelle requête ni écriture en base.
+
+![Deux duos fictifs sur le récap, en sombre et en clair](ranked_duos.png)
+
 ## Logos des équipes pro en RANKED
 
 L'analyse du lobby reconnaît les comptes EUW par leur Riot ID complet, tag inclus.

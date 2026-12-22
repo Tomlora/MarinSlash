@@ -220,6 +220,51 @@ def test_recap_details_roundtrip_is_per_account_and_keeps_true_team_colors(datab
     assert database.execute("SELECT COUNT(*) FROM match_recap_details").fetchone()[0] == 1
 
 
+def test_encounters_deduplicate_fights_and_matches_and_keep_the_tracked_perspective(database):
+    from test_match_records_ui import sample_details_match
+
+    match = sample_details_match()
+    match.thisQ = "RANKED"
+    database.execute("""CREATE TEMP TABLE match_participant (match_id text, joueur text, team text)""")
+    database.execute("""INSERT INTO matchs (match_id, joueur, mode, date, victoire) VALUES
+        ('EUW1_123',5,'RANKED',100,TRUE), ('other',6,'RANKED',70,TRUE),
+        ('old',5,'RANKED',10,FALSE), ('old',5,'RANKED',10,FALSE),
+        ('same',5,'RANKED',20,TRUE), ('same',6,'RANKED',20,FALSE),
+        ('opposite',5,'RANKED',30,TRUE), ('defeat',5,'RANKED',40,FALSE),
+        ('renamed',5,'RANKED',50,TRUE), ('later',5,'RANKED',110,TRUE),
+        ('flex',5,'FLEX',60,TRUE), ('ambiguous',5,'RANKED',80,TRUE)""")
+    # La feuille historique appartient au point de vue d'un autre compte.
+    database.execute("""INSERT INTO match_participant VALUES
+        ('old','player7#test','ennemi'), ('old','player1#TEST','ennemi'),
+        ('old','Player2#OTHER','allie'), ('old','Player3#TEST','allie'),
+        ('renamed','Player7#TEST','allie'), ('renamed','Player2#TEST','allie'),
+        ('ambiguous','Player7#TEST','allie'), ('ambiguous','Player3#TEST','allie'),
+        ('ambiguous','Player3#TEST','ennemi')""")
+    assert DETAILS.save_recap_details(match)
+    assert match.encounter_count == 3  # sans la table facultative des combats
+    database.execute("""CREATE TABLE match_teamfight_damage (
+        match_id text, analyzed_puuid text, puuid text, team text)""")
+    database.execute("""INSERT INTO match_teamfight_damage VALUES
+        ('same','p7','p7','Allié'), ('same','p7','p1','Allié'), ('same','p7','p1','Allié'),
+        ('same','p1','p1','Ennemi'), ('other','p7','p1','Allié'),
+        ('opposite','p7','p1','Ennemi'), ('defeat','p7','p1','Ennemi'),
+        ('renamed','p7','old_owner','Allié'), ('later','p7','p1','Ennemi'),
+        ('flex','p7','p1','Allié'), ('EUW1_123','p7','p1','Ennemi')""")
+    assert DETAILS.save_recap_details(match)
+    assert match.encounter_count == 2
+    saved = DETAILS.load_encounters("EUW1_123", 5)
+    assert saved["tracked"] == "Player7#TEST"
+    assert saved["players"][0] == dict(name="Player1#TEST", total=4, last_seen=40, by_name=1,
+                                       ally_wins=1, ally_losses=1, enemy_wins=1, enemy_losses=1)
+    assert saved["players"][1]["name"] == "Player3#TEST"
+    assert saved["players"][1]["enemy_losses"] == 1
+    assert DETAILS.load_encounters("EUW1_123", 6) == {}
+    # Un historique incomplet lors d'une réanalyse ne doit pas effacer le bilan.
+    match.thisPuuidListe = []
+    assert DETAILS.save_recap_details(match)
+    assert DETAILS.load_encounters("EUW1_123", 5) == saved
+
+
 def test_player_profiles_roundtrip_keeps_ten_players_and_red_allies(database):
     from test_player_profiles import matchup_match, PROFILES
     database.execute("INSERT INTO tracker VALUES (5,123,'Player7','TEST','p7'), (6,456,'Other','TEST','p1')")

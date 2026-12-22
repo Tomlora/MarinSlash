@@ -781,6 +781,43 @@ def test_match_buttons_and_navigation_have_unique_valid_ids():
                 assert int(VIEW_COG.PAGE_RE.fullmatch(ids[1]).group(4)) == min(total - 1, index + 1)
 
 
+def test_encounters_open_privately_and_edit_only_the_same_response(monkeypatch):
+    rows = [dict(name="Nova#EUW", ally_wins=2, ally_losses=0, enemy_wins=1, enemy_losses=1,
+                 last_seen=1780000000, total=4, by_name=1),
+            dict(name="Brume#FR", ally_wins=0, ally_losses=0, enemy_wins=0, enemy_losses=1,
+                 last_seen=1780001000, total=1, by_name=0)]
+    calls = []
+
+    def load(match_id, account):
+        calls.append((match_id, account))
+        return dict(tracked="Rivage#FR", players=rows)
+
+    monkeypatch.setattr(VIEW_COG, "load_encounters", load)
+    cog = VIEW_COG.LolMatchViews.__new__(VIEW_COG.LolMatchViews)
+    ctx = RecordingContext("lolview_open_encounters_EUW1_123_5")
+    asyncio.run(cog.on_open(ctx))
+    assert ctx.calls[0] == ("defer", {"ephemeral": True})
+    reply = ctx.calls[-1][2]
+    assert reply["ephemeral"] is True
+    assert "Rivage#FR" in reply["embeds"].description and "4 rencontres" in reply["embeds"].description
+    assert "Riot ID complet" in reply["embeds"].footer
+    select = RecordingContext(reply["components"][0].components[0].custom_id)
+    select.values = ["1"]
+    asyncio.run(cog.on_encounter(select))
+    assert select.calls[0] == ("defer", {"edit_origin": True})
+    assert select.calls[-1][0] == "edit_origin"
+    embed = select.calls[-1][1]["embeds"]
+    assert "Brume#FR" in embed.description and "1 rencontre" in embed.description
+    assert [f.value for f in embed.fields] == ["Aucune partie", "**0 V** · **1 D**", "<t:1780001000:D>"]
+    assert calls == [("EUW1_123", 5)] * 2
+    select.values = ["8"]
+    asyncio.run(cog.on_encounter(select))
+    assert select.calls[-1][1]["components"] == []
+    rows.clear()
+    asyncio.run(cog.on_open(ctx))
+    assert ctx.calls[-1][2]["components"] == [] and ctx.calls[-1][2]["ephemeral"]
+
+
 def test_match_view_callbacks_acknowledge_then_respond_and_handle_errors():
     old = VIEW_COG.load_pages
     try:
@@ -966,6 +1003,24 @@ def sample_details_match():
         thisChampNameListe=["Ahri"] * 10,
         get_all_players_performance_summary=lambda: summaries,
     )
+
+
+def test_encounter_history_failure_cannot_break_scores_or_other_queues(monkeypatch):
+    match = sample_details_match()
+    writes, reads = [], []
+
+    def missing_history(info, read):
+        reads.append(info.last_match)
+        raise RuntimeError("Historique absent")
+
+    monkeypatch.setattr(DETAILS, "snapshot_encounters", missing_history)
+    monkeypatch.setattr(DETAILS, "requete_perso_bdd", lambda sql, params=None: writes.append(params))
+    for mode in ("RANKED", "FLEX", "ARAM"):
+        match.thisQ = mode
+        assert DETAILS.save_recap_details(match)
+        data = json.loads(writes[-1]["data"])
+        assert len(data["scores"]) == 10 and "encounters" not in data and match.encounter_count == 0
+    assert reads == ["EUW1_123"]
 
 
 def test_gold_minute_sampling_uses_all_ten_actual_teams_and_preserves_gaps():

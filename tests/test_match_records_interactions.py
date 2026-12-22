@@ -100,6 +100,37 @@ def test_challenges_are_added_to_all_existing_match_buttons():
             assert before[-1]['custom_id'] == 'lolview_open_players_EUW1_123_45'
 
 
+def test_encounter_button_count_and_player_choices_use_native_discord_components():
+    from fonctions.challenge_ui import recap_components
+
+    for total in (0, 1, 9):
+        rows = VIEWS.make_match_buttons("EUW1_123", 5, UI.make_open_button("EUW1_123", 5),
+                                       encounter_count=total)
+        rows = recap_components(rows, "EUW1_123", 5, True)
+        buttons = [b for row in rows for b in row.to_dict()["components"]]
+        assert [len(row.components) for row in rows] == [5, 4 if total else 3]
+        assert len({b["custom_id"] for b in buttons}) == len(buttons)
+        found = [b for b in buttons if "encounters" in b["custom_id"]]
+        if not total:
+            assert not found
+            continue
+        assert found[0]["label"] == f"🕘 Déjà croisés ({total})"
+        assert VIEW_COG.OPEN_RE.fullmatch(found[0]["custom_id"])
+        data = dict(tracked="Rivage#FR", players=[
+            dict(name=f"Nova#FR{i}", total=1, ally_wins=0, ally_losses=1, enemy_wins=0, enemy_losses=0,
+                 last_seen=1780000000, by_name=0) for i in range(total)])
+        embed, controls = VIEW_COG.encounter_response(data, "EUW1_123", 5, total-1)
+        assert len(embed.to_dict()["fields"]) == 3
+        assert controls[-1].to_dict()["components"][0]["custom_id"] == "lolview_close"
+        if total == 1:
+            assert len(controls) == 1
+        else:
+            menu = controls[0].to_dict()["components"][0]
+            assert VIEW_COG.ENCOUNTER_RE.fullmatch(menu["custom_id"])
+            assert len(menu["options"]) == 9
+            assert [o["value"] for o in menu["options"] if o.get("default")] == ["8"]
+
+
 def test_reloaded_recap_sends_existing_views_and_challenges_together():
     """Exécuter le vrai handler de rejeu, en isolant les accès SQL/fichiers."""
     import ast
@@ -133,7 +164,8 @@ def test_reloaded_recap_sends_existing_views_and_challenges_together():
             'add_featured_records': lambda *a, **kw: None,
             'filter_records': lambda *a: record,
             'make_open_button': UI.make_open_button,
-            'load_match': lambda *a: {'match_id': 'EUW1_123'},
+            'load_match': lambda *a: {'match_id': 'EUW1_123', 'mode': 'RANKED'},
+            'load_encounters': lambda *a: {},
             'make_match_buttons': VIEWS.make_match_buttons,
             'recap_snapshot': snapshot, 'recap_components': recap_components,
         }
@@ -148,6 +180,10 @@ def test_reloaded_recap_sends_existing_views_and_challenges_together():
             'lolview_open_gold_EUW1_123_45', 'lolview_open_map_EUW1_123_45', 'lolview_open_players_EUW1_123_45', 'lolchal_open_EUW1_123_45',
         ]
         assert buttons[-1]['disabled'] is not has_challenges
+        namespace['load_encounters'] = lambda *a: {'players': [{}, {}]}
+        asyncio.run(namespace['load_embed'](None, ctx, 'EUW1_123'))
+        rows = ctx.send.call_args.kwargs['components']
+        assert rows[-1].components[-2].label == "🕘 Déjà croisés (2)"
         assert all(not button.get('disabled', False) for button in buttons[:-1])
 
 

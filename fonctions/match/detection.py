@@ -3,10 +3,11 @@ import asyncio
 import logging
 import re
 from collections import Counter, defaultdict
+from itertools import combinations
 
 from fonctions.gestion_bdd import lire_bdd_perso, requete_perso_bdd
 from .ganks import GamePhase
-from .player_profiles import ROLES, ROLE_ORDER, count
+from .player_profiles import ROLES, ROLE_ORDER, count, ranked_signals
 from .recap_fields import LobbyRole
 from .records_ui import _champion_icon
 
@@ -78,6 +79,30 @@ def _pro_players(accounts):
         return {}
 
 
+def probable_duos(match):
+    """Croiser les historiques de deux alliés, sans requête supplémentaire."""
+    if getattr(match, "thisQ", None) != "RANKED":
+        return []
+    ids = getattr(match, "thisPuuidListe", ())
+    raw = getattr(match, "player_profiles_raw", {})
+    candidates = []
+    for start in (0, 5):
+        for a, b in combinations(range(start, min(start + 5, len(ids))), 2):
+            if not ids[a] or not ids[b] or ids[a] == ids[b]:
+                continue
+            first, second = raw.get(ids[a], {}), raw.get(ids[b], {})
+            if not first.get("source") or first["source"] != second.get("source"):
+                continue
+            left, right = first.get("recent_sides", {}), second.get("recent_sides", {})
+            common = left.keys() & right.keys()
+            if len(common) >= 4 and all(left[k] is not None and left[k] == right[k] for k in common):
+                candidates.append((a, b, len(common)))
+
+    # Le matchmaking peut réunir régulièrement plus de deux joueurs à haut elo.
+    partners = Counter(i for a, b, _ in candidates for i in (a, b))
+    return [(a, b, n) for a, b, n in candidates if partners[a] == partners[b] == 1]
+
+
 def _games(n):
     return f"{n} partie{'s' if n != 1 else ''}"
 
@@ -90,7 +115,7 @@ def _winrate(notes, stats, games, minimum, icon=""):
         notes[category].append(f"**{wr} %** de victoires{champion} ({_games(games)})")
 
 
-def _profile_notes(match, pseudo, role, notes):
+def _profile_notes(match, pseudo, role, notes, *, check_fill=True):
     # Ces sources n'ont pas de tag. Ne pas les utiliser en cas d'homonymie.
     played = getattr(match, "all_role", {}).get(pseudo, {}).get(role.lower(), {})
     preferred = getattr(match, "role_pref", {}).get(pseudo, {})
@@ -98,7 +123,7 @@ def _profile_notes(match, pseudo, role, notes):
     share = count(preferred.get("poids_role"))
     weight = count(played.get("poids"))
     games = count(getattr(match, "role_count", {}).get(pseudo))
-    if (main and main != role and share is not None and weight is not None
+    if (check_fill and main and main != role and share is not None and weight is not None
             and weight <= 15 and games is not None and games > 30):
         notes["first_time"].extend(["Autofill probable", f"{share} % en {main.lower()}"])
 
@@ -148,7 +173,7 @@ def _is_streamer(pro):
     return bool(pro) and str(pro.get("role")).strip().casefold() == "streamer"
 
 
-def _player_notes(match, pro, role, pseudo, champion, overall, icon, lead):
+def _player_notes(match, pro, role, pseudo, champion, overall, icon, lead, signals):
     notes = defaultdict(list)
     if pro:
         label = "TWITCH" if _is_streamer(pro) else "PRO"
@@ -157,11 +182,17 @@ def _player_notes(match, pro, role, pseudo, champion, overall, icon, lead):
         detail = team if label == "TWITCH" else (f"{job} chez {team}" if team else job)
         if detail:
             notes["observations_proplayers"].append(detail.strip())
-    _champion_notes(notes, champion, icon)
-    if isinstance(overall, dict):
+    for kind, detail in signals.items():
+        category = {"otp": "otp", "first": "first_time", "fill": "first_time", "smurf": "observations_smurf"}[kind]
+        notes[category].append(detail)
+        if kind == "otp" and isinstance(champion, dict) and count(champion.get("winrate")) is not None:
+            notes[category].append(f"{champion['winrate']} % de victoires")
+    if "otp" not in signals and "first" not in signals:
+        _champion_notes(notes, champion, icon)
+    if "smurf" not in signals and isinstance(overall, dict):
         _winrate(notes, overall, count(overall.get("nbgames")) or 0, 20)
     if pseudo:
-        _profile_notes(match, pseudo, role, notes)
+        _profile_notes(match, pseudo, role, notes, check_fill="fill" not in signals)
     if lead:
         notes["ecart_cs_txt"].append(lead)
     return notes
@@ -181,6 +212,8 @@ class DetectionMixin:
         """Parcourir les joueurs dans l'ordre du match, jamais dans l'ordre des réponses API."""
         names = self.thisRiotIdListe
         duplicates = Counter(name.lower() for name in names)
+        displays = [_label(name) + ("#" + _label(tag, 5) if duplicates[name.lower()] > 1 else "")
+                    for name, tag in zip(names, self.thisRiotTagListe)]
         accounts = [f"{name}#{tag}".lower() for name, tag in zip(names, self.thisRiotTagListe)]
         pros = await asyncio.to_thread(_pro_players, accounts)
         # Conserver l'ordre des lignes de l'image avant le regroupement par rôle.
@@ -200,7 +233,16 @@ class DetectionMixin:
             by_role.setdefault(role, ([], []))[side].append(i)
 
         observations = defaultdict(list)
+        self.profile_badges = {}
+        self.duo_badges = {}
         result = []
+        pairs = []
+        for number, (a, b, games) in enumerate(probable_duos(self), 1):
+            self.duo_badges[a] = self.duo_badges[b] = number
+            pairs.append(_player_block(f"{SIDES[a // 5]} `{number}` **{displays[a]} + {displays[b]}**",
+                                       [f"{_games(games)} ensemble"]))
+        if pairs:
+            result.append(LobbyRole("`DUOS PROBABLES` · 10 parties précédentes", pairs))
         for role, sides in by_role.items():
             header = f"`{role}`"
             if role in ROLE_ORDER and all(len(side) == 1 for side in sides):
@@ -217,15 +259,15 @@ class DetectionMixin:
                 for i in indices:
                     key = accounts[i]
                     pseudo = names[i].lower()
-                    display = _label(names[i])
-                    if duplicates[pseudo] > 1:
-                        display += "#" + _label(self.thisRiotTagListe[i], 5)
-                    player = f"{SIDES[side]} **{display}**"
+                    player = f"{SIDES[side]} **{displays[i]}**"
                     tracked = i == self.thisId % 5
+                    signals = ranked_signals(self, i, role)
+                    if signals:
+                        self.profile_badges[i] = next(iter(signals))
                     notes = _player_notes(
                         self, pros.get(key), role, pseudo if duplicates[pseudo] == 1 else None,
                         None if tracked else champions.get(key), None if tracked else overall.get(key),
-                        icons[i] or "❔", lead.get(i),
+                        icons[i] or "❔", lead.get(i), signals,
                     )
                     if notes:
                         for category, items in notes.items():
