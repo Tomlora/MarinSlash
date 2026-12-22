@@ -310,7 +310,7 @@ def _draw_team_panel(
             "Inconnu",
         )
         name_color = PALETTE.ally if is_player else PALETTE.text
-        badge = ally and draw_profile_badge(draw, match, i, center_y)
+        badge = ally and draw_profile_badge(draw, match, i, center_y, row_fill[:3])
         rendered_name = _fit_text(draw, player_name, _font(18), 106 if badge else 160)
         _draw_text(draw, (158, center_y - 2), rendered_name, _font(18), name_color, anchor="lm")
 
