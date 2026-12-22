@@ -187,6 +187,30 @@ def _fit_text(draw: ImageDraw.ImageDraw, text: Any, font, max_width: int) -> str
     return value + ellipsis
 
 
+PROFILE_STYLES = {
+    "otp": ("OTP", "#FFD477"),
+    "first": ("1re", "#80EBC3"),
+    "fill": ("FILL?", "#9ED9FF"),
+    "smurf": ("SM?", "#D7BBFF"),
+}
+
+
+def draw_profile_badge(draw, match, index, cy, *, legacy=False):
+    """Réserver de la place à droite du nom sur les seules lignes annotées."""
+    if getattr(match, "thisQ", None) != "RANKED":
+        return False
+    style = PROFILE_STYLES.get(getattr(match, "profile_badges", {}).get(index))
+    if not style:
+        return False
+    label, fill = style
+    x, scale = (686, 2) if legacy else (295, 1)
+    ink = "#101F34"
+    draw.rounded_rectangle((x-24*scale, cy-11*scale, x+24*scale, cy+11*scale),
+                           radius=6*scale, fill=fill, outline=ink, width=scale)
+    draw.text((x, cy), label, font=_font(13*scale), fill=ink, anchor="mm")
+    return True
+
+
 def _rounded_panel(
     canvas: Image.Image,
     box: Tuple[int, int, int, int],

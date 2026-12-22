@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw
 from . import image_modern_renderer as _renderer
 from . import image_modern_renderer_polish as _polish
 from .image_modern_common import (
+    draw_profile_badge,
     MARGIN,
     PALETTE,
     WIDTH,
@@ -415,7 +416,8 @@ def _draw_team_panel(
             player_name = _safe_get(match.thisRiotIdListe, i, "") or _safe_get(
                 match.thisPseudoListe, i, "Inconnu"
             )
-            rendered_name = _fit_text(draw, player_name, _font(19), 205)
+            badge = draw_profile_badge(draw, match, i, center_y)
+            rendered_name = _fit_text(draw, player_name, _font(19), 163 if badge else 205)
             _draw_text(draw, (101, center_y - 2), rendered_name, _font(19), PALETTE.text, anchor="lm")
 
         # Masque l'ancienne valeur de tanking à x=1450 puis redessine la nouvelle.

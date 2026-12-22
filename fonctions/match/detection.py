@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 
 from fonctions.gestion_bdd import lire_bdd_perso, requete_perso_bdd
 from .ganks import GamePhase
-from .player_profiles import ROLES, ROLE_ORDER, count
+from .player_profiles import ROLES, ROLE_ORDER, count, ranked_signals
 from .recap_fields import LobbyRole
 from .records_ui import _champion_icon
 
@@ -90,7 +90,7 @@ def _winrate(notes, stats, games, minimum, icon=""):
         notes[category].append(f"**{wr} %** de victoires{champion} ({_games(games)})")
 
 
-def _profile_notes(match, pseudo, role, notes):
+def _profile_notes(match, pseudo, role, notes, *, check_fill=True):
     # Ces sources n'ont pas de tag. Ne pas les utiliser en cas d'homonymie.
     played = getattr(match, "all_role", {}).get(pseudo, {}).get(role.lower(), {})
     preferred = getattr(match, "role_pref", {}).get(pseudo, {})
@@ -98,7 +98,7 @@ def _profile_notes(match, pseudo, role, notes):
     share = count(preferred.get("poids_role"))
     weight = count(played.get("poids"))
     games = count(getattr(match, "role_count", {}).get(pseudo))
-    if (main and main != role and share is not None and weight is not None
+    if (check_fill and main and main != role and share is not None and weight is not None
             and weight <= 15 and games is not None and games > 30):
         notes["first_time"].extend(["Autofill probable", f"{share} % en {main.lower()}"])
 
@@ -148,7 +148,7 @@ def _is_streamer(pro):
     return bool(pro) and str(pro.get("role")).strip().casefold() == "streamer"
 
 
-def _player_notes(match, pro, role, pseudo, champion, overall, icon, lead):
+def _player_notes(match, pro, role, pseudo, champion, overall, icon, lead, signals):
     notes = defaultdict(list)
     if pro:
         label = "TWITCH" if _is_streamer(pro) else "PRO"
@@ -157,11 +157,17 @@ def _player_notes(match, pro, role, pseudo, champion, overall, icon, lead):
         detail = team if label == "TWITCH" else (f"{job} chez {team}" if team else job)
         if detail:
             notes["observations_proplayers"].append(detail.strip())
-    _champion_notes(notes, champion, icon)
-    if isinstance(overall, dict):
+    for kind, detail in signals.items():
+        category = {"otp": "otp", "first": "first_time", "fill": "first_time", "smurf": "observations_smurf"}[kind]
+        notes[category].append(detail)
+        if kind == "otp" and isinstance(champion, dict) and count(champion.get("winrate")) is not None:
+            notes[category].append(f"{champion['winrate']} % de victoires")
+    if "otp" not in signals and "first" not in signals:
+        _champion_notes(notes, champion, icon)
+    if "smurf" not in signals and isinstance(overall, dict):
         _winrate(notes, overall, count(overall.get("nbgames")) or 0, 20)
     if pseudo:
-        _profile_notes(match, pseudo, role, notes)
+        _profile_notes(match, pseudo, role, notes, check_fill="fill" not in signals)
     if lead:
         notes["ecart_cs_txt"].append(lead)
     return notes
@@ -200,6 +206,7 @@ class DetectionMixin:
             by_role.setdefault(role, ([], []))[side].append(i)
 
         observations = defaultdict(list)
+        self.profile_badges = {}
         result = []
         for role, sides in by_role.items():
             header = f"`{role}`"
@@ -222,10 +229,13 @@ class DetectionMixin:
                         display += "#" + _label(self.thisRiotTagListe[i], 5)
                     player = f"{SIDES[side]} **{display}**"
                     tracked = i == self.thisId % 5
+                    signals = ranked_signals(self, i, role)
+                    if signals:
+                        self.profile_badges[i] = next(iter(signals))
                     notes = _player_notes(
                         self, pros.get(key), role, pseudo if duplicates[pseudo] == 1 else None,
                         None if tracked else champions.get(key), None if tracked else overall.get(key),
-                        icons[i] or "❔", lead.get(i),
+                        icons[i] or "❔", lead.get(i), signals,
                     )
                     if notes:
                         for category, items in notes.items():

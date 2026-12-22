@@ -106,6 +106,22 @@ def test_lobby_by_actual_role_with_shuffled_roster_and_partial_api(bot, match):
         assert len(visible) <= 48, line
 
 
+def test_one_ranked_badge_per_row_but_all_signals_in_discord(bot, match):
+    match.thisQ = "RANKED"
+    match.thisPuuidListe = [f"p{i}" for i in range(10)]
+    match.player_profiles_raw = {
+        "p3": dict(champion=dict(games=1), current_recorded=True),
+        "p8": dict(champion=dict(games=50), champion_share=77,
+                   roles=dict(main="MID", games=55, counts={"MID": 55})),
+    }
+    text = render(bot, match)
+    assert match.profile_badges == {3: "first", 8: "otp"}
+    assert "1re partie" in text and "Autofill probable" in text and "**OTP**" in text
+    match.thisQ = "FLEX"
+    assert "1re partie" not in render(bot, match)
+    assert not match.profile_badges
+
+
 def test_pro_teams_follow_full_riot_id_and_scoreboard_order(bot, match):
     match.thisRiotIdListe[0] = match.thisRiotIdListe[7]
     match.thisRiotTagListe[0] = "ALT"

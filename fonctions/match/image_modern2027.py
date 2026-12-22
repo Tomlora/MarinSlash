@@ -7,7 +7,7 @@ from PIL import Image, ImageDraw, ImageFont
 from .image_modern_common import (
     HEIGHT, MARGIN, PALETTE, WIDTH, _as_float, _as_int, _draw_progress_bar,
     _draw_text, _fit_text, _font, _format_compact, _format_duration,
-    _grade_from_rank, _gradient_background, _paste_with_alpha, _rounded_icon, _safe_get,
+    _grade_from_rank, _gradient_background, _paste_with_alpha, _rounded_icon, _safe_get, draw_profile_badge,
 )
 from .image_modern_data import (
     _get_daily_stats, _get_player_summary, _get_rank, _participant_rank_text,
@@ -300,8 +300,11 @@ class _Recap:
                 diff = _gold_diff_for_index(m, i)
                 self.label(119, cy, _format_signed_gold(diff), 16, pos if diff > 0 else neg if diff < 0 else muted)
             name = _safe_get(m.thisRiotIdListe, i, "") or _safe_get(m.thisPseudoListe, i, "Inconnu")
-            self.label(158 if ally else 101, cy-2, name, 18 if ally else 19,
-                       readable(accent, bg) if i == self.player_index else text, "lm", limit=160 if ally else 205)
+            name_x = 158 if ally else 101
+            badge = draw_profile_badge(self.draw, m, i, cy)
+            self.label(name_x, cy-2, name, 18 if ally else 19,
+                       readable(accent, bg) if i == self.player_index else text, "lm",
+                       limit=264-name_x if badge else (160 if ally else 205))
             self.icon(f"tier_{i}", 329, cy-16, 32, 6)
             self.label(368, cy-1, _participant_rank_text(m, i), 14, muted, "lm", limit=103)
             self.label(486, cy, m.thisLevelListe[i], 19, text)

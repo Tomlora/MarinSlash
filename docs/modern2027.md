@@ -44,6 +44,25 @@ Pour revenir à l'ancien choix, utiliser la même requête avec `'modern'` ou
   éclaircir ou assombrir le texte pour le contraste. Si le thème est absent
   ou illisible, la palette bleu nuit de l'aperçu prend le relais.
 
+## Profils en RANKED
+
+Les trois formats réservent au plus un badge à droite du pseudo. Les autres
+indications restent dans l'analyse Discord. Les règles suivent cet ordre de priorité.
+
+| Badge | Interprétation et conditions |
+|---|---|
+| OTP | Au moins 20 parties sur ce champion et plus de 70 % du total disponible. |
+| 1re | Une seule partie comptée sur ce champion et le match présent dans l'historique du compte. |
+| FILL? | Autofill probable. Sur plus de 30 parties, le poste joué diffère du poste principal et représente au plus 15 % du total. |
+| SM? | Smurf possible. Compte de niveau 30 à 60 et au moins 70 % de victoires sur 20 parties classées ou plus. |
+
+Les statistiques de Mobalytics ou U.GG sont associées au compte par PUUID.
+Le badge **1re** porte sur la période couverte par la source. Une ligne absente
+ne prouve rien. Le rôle choisi dans la file et le propriétaire du compte sont
+inconnus, les deux derniers badges restent donc des estimations.
+
+![Les quatre badges sur une partie fictive, en sombre et en clair](ranked_profils.png)
+
 ## Logos des équipes pro en RANKED
 
 L'analyse du lobby reconnaît les comptes EUW par leur Riot ID complet, tag inclus.

@@ -104,6 +104,57 @@ def capture_roles(match, index, data, source):
                          "share": 100 * counts[main] / total}
 
 
+def match_number(value):
+    """Les sources fournissent soit un nombre, soit l'identifiant régional Riot."""
+    number = str(value).upper().removeprefix("EUW1_")
+    return number if number.isdecimal() and number.strip("0") else None
+
+
+def capture_history(match, index, rows, source):
+    """Vérifier que le match analysé figure déjà dans l'historique du compte."""
+    if getattr(match, "thisQ", None) != "RANKED" or not isinstance(rows, list):
+        return
+    item = profile(match, index, source)
+    current = match_number(getattr(match, "last_match", None))
+    if item is None or not current:
+        return
+    field = "id" if source == "Mobalytics" else "matchId"
+    item["current_recorded"] = any(
+        match_number(row.get(field)) == current for row in rows if isinstance(row, dict)
+    )
+
+
+def ranked_signals(match, index, role):
+    """Toutes les observations Discord, par priorité d'affichage dans l'image."""
+    ids = getattr(match, "thisPuuidListe", ())
+    if getattr(match, "thisQ", None) != "RANKED" or index >= len(ids) or not ids[index]:
+        return {}
+    puuid = ids[index]
+    raw = getattr(match, "player_profiles_raw", {}).get(puuid, {})
+    signals = {}
+    games = (raw.get("champion") or {}).get("games", 0)
+    share = raw.get("champion_share")
+    if games >= 20 and share is not None and 70 < share <= 100:
+        signals["otp"] = f"**OTP** · {share:.0f} % sur ce champion"
+    elif games == 1 and raw.get("current_recorded"):
+        signals["first"] = "1re partie sur ce champion dans l’historique"
+
+    roles = raw.get("roles")
+    if roles and role in ROLE_ORDER and roles["games"] > 30 and roles["main"] != role:
+        weight = 100 * roles["counts"].get(role, 0) / roles["games"]
+        if weight <= 15:
+            signals["fill"] = f"Autofill probable · {weight:.0f} % en {role.lower()}"
+
+    stats = raw.get("global")
+    if stats and stats["games"] >= 20 and stats["wins"] * 100 >= 70 * stats["games"]:
+        # Le niveau du compte Riot est distinct du niveau du champion dans le match.
+        players = getattr(match, "scoring_participants", ())
+        level = next((count(p.get("summonerLevel")) for p in players if p.get("puuid") == puuid), None)
+        if level is not None and 30 <= level <= 60:
+            signals["smurf"] = f"Smurf possible · niv. {level} · {stats['winrate']:g} % ({stats['games']} parties)"
+    return signals
+
+
 def solo_rank(tier, division):
     if not tier or tier == "UNRANKED":
         return None

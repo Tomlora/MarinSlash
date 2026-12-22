@@ -43,6 +43,51 @@ def filled_match():
     return match
 
 
+@pytest.mark.parametrize("source,key", [("Mobalytics", "id"), ("U.GG", "matchId")])
+def test_first_game_requires_a_real_champion_row_and_the_current_game(source, key):
+    match = profile_match()
+    match.thisQ, match.last_match = "RANKED", "EUW1_12"
+    def signal():
+        return PROFILES.ranked_signals(match, 0, "TOP")
+    PROFILES.capture_champions(match, 0, pd.DataFrame([
+        dict(championId="Ahri", wins=1, totalMatches=1)]), source)
+    PROFILES.capture_history(match, 0, [{key: 10}], source)
+    assert not signal()
+    PROFILES.capture_history(match, 0, [{key: 12}], source)
+    assert list(signal()) == ["first"]
+    for champion, n in [("Viktor", 15), ("Ahri", 2), ("Ahri", 0)]:
+        PROFILES.capture_champions(match, 0, pd.DataFrame([
+            dict(championId=champion, wins=0, totalMatches=n)]), source)
+        assert not signal()
+
+
+@pytest.mark.parametrize("wins,losses,level,expected", [
+    (14, 6, 30, True), (14, 6, 60, True), (14, 6, 61, False), (14, 6, None, False),
+    (13, 7, 42, False), (19, 0, 40, False), (14, 6, 0, False),
+])
+def test_possible_smurf_uses_account_level_by_puuid(wins, losses, level, expected):
+    match = profile_match()
+    match.thisQ = "RANKED"
+    match.scoring_participants = [dict(puuid="p0", summonerLevel=44), dict(puuid="p5", summonerLevel=level)]
+    PROFILES.capture_global(match, 0, dict(wins=wins, losses=losses), "Mobalytics")
+    assert ("smurf" in PROFILES.ranked_signals(match, 0, "TOP")) is expected
+    assert not PROFILES.ranked_signals(match, 5, "TOP")
+
+
+def test_ranked_signals_use_full_champion_and_role_totals():
+    match = filled_match()
+    match.thisQ = "RANKED"
+    assert list(PROFILES.ranked_signals(match, 0, "MID")) == ["otp", "fill"]
+    raw = match.player_profiles_raw['p5']
+    raw["champion_share"] = 70
+    assert not PROFILES.ranked_signals(match, 0, "ADC")
+    assert not PROFILES.ranked_signals(match, 0, "AUTRE")
+    raw["champion_share"], raw["champion"]["games"] = 90, 19
+    for main, alt, expected in [(30, 0, False), (85, 15, True), (84, 16, False)]:
+        PROFILES.capture_roles(match, 0, {"adc": {"gameCount": main}, "mid": {"gameCount": alt}}, "U.GG")
+        assert bool(PROFILES.ranked_signals(match, 0, "MID")) is expected
+
+
 def matchup_match():
     match = filled_match()
     # Les listes du bot commencent par l'équipe suivie, contrairement au détail Riot.
@@ -257,7 +302,8 @@ def method(name, dependencies):
     tree = ast.parse((ROOT / 'fonctions/match/external_data.py').read_text(encoding='utf-8'))
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef))
     func = next(n for n in cls.body if isinstance(n, ast.AsyncFunctionDef) and n.name == name)
-    namespace = {'pd': pd, 'np': np, **{n: getattr(PROFILES, n) for n in ('capture_global', 'capture_champions', 'capture_roles')}, **dependencies}
+    namespace = {'pd': pd, 'np': np, **{n: getattr(PROFILES, n) for n in (
+        'capture_global', 'capture_champions', 'capture_roles', 'capture_history')}, **dependencies}
     exec(compile(ast.Module(body=[func], type_ignores=[]), '<real external_data>', 'exec'), namespace)
     return namespace[name]
 
