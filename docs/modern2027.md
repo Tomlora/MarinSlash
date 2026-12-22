@@ -46,8 +46,11 @@ Pour revenir à l'ancien choix, utiliser la même requête avec `'modern'` ou
 
 ## Profils en RANKED
 
-Les trois formats réservent au plus un badge à droite du pseudo. Les autres
-indications restent dans l'analyse Discord. Les règles suivent cet ordre de priorité.
+Les trois formats réservent au plus un badge à droite du pseudo. Le contour
+fin et le fond teinté reprennent le style des notes MVP. La couleur du texte
+s'ajuste au fond de chaque ligne, y compris celle du joueur suivi, avec un
+contraste minimal de 4,5 pour 1. Les autres indications restent dans l'analyse
+Discord. Les règles suivent cet ordre de priorité.
 
 | Badge | Interprétation et conditions |
 |---|---|

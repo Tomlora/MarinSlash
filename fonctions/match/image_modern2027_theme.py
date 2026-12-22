@@ -2,37 +2,10 @@
 
 import logging
 from dataclasses import dataclass, field
-from functools import lru_cache
 
-from .image_modern_common import Color, PALETTE, _grade_color, _kda_color
+from .image_modern_common import Color, PALETTE, _grade_color, _kda_color, mix
 
 logger = logging.getLogger(__name__)
-
-
-def mix(a: Color, b: Color, weight: float) -> Color:
-    return tuple(round(x + (y - x) * weight) for x, y in zip(a, b))
-
-
-@lru_cache(maxsize=256)
-def _luminance(rgb: Color) -> float:
-    def channel(c):
-        v = c / 255
-        return v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
-
-    r, g, b = map(channel, rgb)
-    return .2126 * r + .7152 * g + .0722 * b
-
-
-def readable(color: Color, background: Color) -> Color:
-    """Conserve la teinte, même sur une ligne joueur blanche avec un thème sombre."""
-    bg = _luminance(background) + .05
-    target = (0, 0, 0) if bg > .23 else (255, 255, 255)
-    for weight in (0, .25, .50, .75, 1):
-        candidate = color if not weight else mix(color, target, weight)
-        fg = _luminance(candidate) + .05
-        if max(fg, bg) >= 3 * min(fg, bg):
-            return candidate
-    return target
 
 
 def _rgb(value) -> Color:

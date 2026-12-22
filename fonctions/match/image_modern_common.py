@@ -46,6 +46,32 @@ HEIGHT = 1080
 MARGIN = 24
 
 
+def mix(a: Color, b: Color, weight: float) -> Color:
+    return tuple(round(x + (y - x) * weight) for x, y in zip(a, b))
+
+
+@lru_cache(maxsize=256)
+def _luminance(rgb: Color) -> float:
+    def channel(c):
+        v = c / 255
+        return v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
+
+    r, g, b = map(channel, rgb)
+    return .2126 * r + .7152 * g + .0722 * b
+
+
+def readable(color: Color, background: Color, *, minimum: float = 3) -> Color:
+    """Conserve la teinte, même sur une ligne joueur blanche avec un thème sombre."""
+    bg = _luminance(background) + .05
+    target = (0, 0, 0) if bg > .23 else (255, 255, 255)
+    for weight in (0, .25, .50, .75, 1):
+        candidate = color if not weight else mix(color, target, weight)
+        fg = _luminance(candidate) + .05
+        if max(fg, bg) >= minimum * min(fg, bg):
+            return candidate
+    return target
+
+
 # ---------------------------------------------------------------------------
 # Helpers généraux
 # ---------------------------------------------------------------------------
@@ -188,26 +214,28 @@ def _fit_text(draw: ImageDraw.ImageDraw, text: Any, font, max_width: int) -> str
 
 
 PROFILE_STYLES = {
-    "otp": ("OTP", "#FFD477"),
-    "first": ("1re", "#80EBC3"),
-    "fill": ("FILL?", "#9ED9FF"),
-    "smurf": ("SM?", "#D7BBFF"),
+    "otp": ("OTP", PALETTE.warning),
+    "first": ("1re", PALETTE.positive),
+    "fill": ("FILL?", PALETTE.ally),
+    "smurf": ("SM?", PALETTE.purple),
 }
 
 
-def draw_profile_badge(draw, match, index, cy, *, legacy=False):
+def draw_profile_badge(draw, match, index, cy, background, *, legacy=False):
     """Réserver de la place à droite du nom sur les seules lignes annotées."""
     if getattr(match, "thisQ", None) != "RANKED":
         return False
     style = PROFILE_STYLES.get(getattr(match, "profile_badges", {}).get(index))
     if not style:
         return False
-    label, fill = style
+    label, accent = style
     x, scale = (686, 2) if legacy else (295, 1)
-    ink = "#101F34"
-    draw.rounded_rectangle((x-24*scale, cy-11*scale, x+24*scale, cy+11*scale),
-                           radius=6*scale, fill=fill, outline=ink, width=scale)
-    draw.text((x, cy), label, font=_font(13*scale), fill=ink, anchor="mm")
+    # Même fond teinté que la note MVP, avec plus de contraste pour les petits caractères.
+    fill = mix(background, accent, .09)
+    ink = readable(accent, fill, minimum=4.5)
+    draw.rounded_rectangle((x-24*scale, cy-12*scale, x+24*scale, cy+12*scale),
+                           radius=6*scale, fill=fill, outline=mix(background, ink, .8), width=scale)
+    draw.text((x, cy), label, font=_font(14*scale), fill=ink, anchor="mm")
     return True
 
 
