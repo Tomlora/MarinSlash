@@ -10,6 +10,8 @@ import interactions
 import pandas as pd
 
 from fonctions import lol_daily
+from fonctions.lol_lp import rank_change
+from fonctions.lol_season import season_activity
 from test_match_async import method
 
 
@@ -33,8 +35,6 @@ def publish(active=True):
     }
 
     def read(sql, params=None, **kwargs):
-        if "from settings" in sql:
-            return {"saison": {"value": "16"}}
         if "tracker.id_compte" in sql:
             return pd.DataFrame(accounts).rename_axis("id_compte", axis=1)
         if "AVG(ms.score)" in sql or "best_score" in sql:
@@ -47,14 +47,17 @@ def publish(active=True):
         assert "classement_euw" in sql
         return pd.DataFrame({"classement_euw": [1]}).T
 
-    update = method(
-        "update_24h", lol_daily=lol_daily, fetch_rows=lambda sql: [(42,)], lire_bdd_perso=read,
+    report = method(
+        "_update_24h", lol_daily=lol_daily, fetch_rows=lambda sql: [(42,)], lire_bdd_perso=read,
         chan_discord=lambda guild: SimpleNamespace(tracklol=8), datetime=datetime, Version="test",
         aiohttp=SimpleNamespace(ClientSession=Mock()), emote_rank_discord={"GOLD": "🥇"},
         label_tier=lambda _: 1, label_rank=lambda _: 1, dict_rankid={"GOLD II": 3},
-        requete_perso_bdd=Mock(), sauvegarde_bdd=Mock(),
+        rank_change=rank_change, requete_perso_bdd=Mock(), sauvegarde_bdd=Mock(),
     )
-    asyncio.run(update(SimpleNamespace(bot=bot)))
+    update = method("update_24h", season_activity=season_activity, resolve_season=AsyncMock(return_value=16))
+    cog = SimpleNamespace(bot=bot)
+    cog._update_24h = report.__get__(cog)
+    asyncio.run(update(cog))
     channel.send.assert_awaited_once()
     return channel.send.call_args.kwargs
 
