@@ -12,16 +12,59 @@ from fonctions.match.match_views import (
     load_teamfights, load_ganks, build_teamfight_pages, build_gank_pages,
 )
 
-from fonctions.match.recap_details import load_score, build_score_pages, gold_response
+from fonctions.match.recap_details import load_score, build_score_pages, gold_response, load_encounters
 from fonctions.match.player_profiles import load_players, build_player_pages
 
 log = logging.getLogger(__name__)
-OPEN_RE = re.compile(r"^lolview_open_(teamfight|ganks|score|gold|analysis|progress|players)_([A-Z0-9]+_[0-9]+)_([0-9]+)$")
+OPEN_RE = re.compile(r"^lolview_open_(teamfight|ganks|score|gold|analysis|progress|players|encounters)_([A-Z0-9]+_[0-9]+)_([0-9]+)$")
+ENCOUNTER_RE = re.compile(r"^lolview_encounter_([A-Z0-9]+_[0-9]+)_([0-9]+)$")
 PAGE_RE = re.compile(
     r"^lolview_page_(teamfight|ganks|score|gold|analysis|progress|players)_([A-Z0-9]+_[0-9]+)_([0-9]+)_([0-9]+)_(?:prev|next|go)$"
 )
 LOAD_TIMEOUT = 8
 GOLD_MODE_RE = re.compile(r"^lolgold_(relative|total)_([A-Z0-9]+_[0-9]+)_([0-9]+)$")
+
+
+def encounter_response(data, match_id, joueur, target):
+    """Un joueur à la fois, depuis le point de vue du compte affiché sur le récap."""
+    players = data.get("players", [])
+    if not players or not 0 <= target < len(players):
+        return None
+
+    def result(wins, losses):
+        return f"**{wins} V** · **{losses} D**" if wins + losses else "Aucune partie"
+
+    def label(name):
+        return " ".join(re.sub(r"[<>*_~|`@]", "", name).split())[:65] or "Joueur"
+
+    player = players[target]
+    total = player["total"]
+    embed = interactions.Embed(
+        title="Rencontres en ranked",
+        description=f"**{label(player['name'])}** · {total} rencontre{'s' if total > 1 else ''}\n"
+                    f"Résultats de {label(data['tracked'])} avant cette partie",
+        color=0x5865F2,
+    )
+    embed.add_field(name="Ensemble", value=result(player["ally_wins"], player["ally_losses"]), inline=True)
+    embed.add_field(name="Adversaires", value=result(player["enemy_wins"], player["enemy_losses"]), inline=True)
+    embed.add_field(name="Dernière rencontre", value=f"<t:{player['last_seen']}:D>", inline=False)
+    note = "Parties RANKED enregistrées par le bot"
+    if player["by_name"]:
+        note += f" · {player['by_name']} par Riot ID complet uniquement"
+    embed.set_footer(text=note)
+    controls = []
+    if len(players) > 1:
+        menu = interactions.StringSelectMenu(
+            *(interactions.StringSelectOption(label=label(p["name"]), value=str(i), default=i == target)
+              for i, p in enumerate(players)),
+            placeholder="Choisir un joueur déjà croisé",
+            custom_id=f"lolview_encounter_{match_id}_{joueur}",
+        )
+        controls.append(interactions.ActionRow(menu))
+    controls.append(interactions.ActionRow(interactions.Button(
+        style=interactions.ButtonStyle.DANGER, label="Fermer", custom_id="lolview_close",
+    )))
+    return embed, controls
 
 
 def page_components(kind, match_id, joueur, index, total):
@@ -83,6 +126,15 @@ class LolMatchViews(Extension):
             return await ctx.send(**kwargs, ephemeral=True)
 
         try:
+            if kind == "encounters":
+                data = await asyncio.wait_for(
+                    asyncio.to_thread(load_encounters, match_id, int(joueur)), timeout=LOAD_TIMEOUT,
+                )
+                response = encounter_response(data, match_id, joueur, int(target))
+                if response is None:
+                    return await reply(content="Ces rencontres ne sont plus disponibles.", embeds=[], components=[])
+                embed, controls = response
+                return await reply(content="", embeds=embed, components=controls)
             if kind == "gold":
                 index = max(0, min(int(target), 2))
                 data = await asyncio.wait_for(
@@ -133,6 +185,13 @@ class LolMatchViews(Extension):
         match = OPEN_RE.fullmatch(ctx.custom_id)
         if match:
             await self._show(ctx, *match.groups())
+
+    @component_callback(ENCOUNTER_RE)
+    async def on_encounter(self, ctx):
+        match = ENCOUNTER_RE.fullmatch(ctx.custom_id)
+        if match:
+            target = ctx.values[0] if ctx.values and re.fullmatch(r"[0-8]", ctx.values[0]) else -1
+            await self._show(ctx, "encounters", *match.groups(), target=target, edit=True)
 
     @component_callback(PAGE_RE)
     async def on_page(self, ctx):

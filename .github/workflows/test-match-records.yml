@@ -3,6 +3,7 @@ name: Tests MatchLoL records
 on:
   push:
     paths:
+      - "fonctions/match/encounters.py"
       - "fonctions/proplay_manual.py"
       - "tests/test_proplay_manual.py"
       - "fonctions/match/image.py"
@@ -56,6 +57,7 @@ on:
       - ".github/workflows/test-match-records.yml"
   pull_request:
     paths:
+      - "fonctions/match/encounters.py"
       - "fonctions/proplay_manual.py"
       - "tests/test_proplay_manual.py"
       - "fonctions/match/image.py"

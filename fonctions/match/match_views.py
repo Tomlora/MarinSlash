@@ -233,7 +233,7 @@ def build_progress_pages(match, history):
     return _finish(pages)
 
 
-def make_match_buttons(match_id, joueur, records_button=None):
+def make_match_buttons(match_id, joueur, records_button=None, *, encounter_count=0):
     buttons = [records_button] if records_button is not None else []
     for kind, label, style in (("teamfight", "⚔️ Teamfight", interactions.ButtonStyle.DANGER),
                                ("ganks", "🌿 Ganks", interactions.ButtonStyle.SUCCESS),
@@ -248,6 +248,11 @@ def make_match_buttons(match_id, joueur, records_button=None):
         style=interactions.ButtonStyle.SECONDARY, label="👥 Caractéristiques des joueurs",
         custom_id=f"lolview_open_players_{match_id}_{int(joueur)}",
     ))
+    if encounter_count:
+        buttons.append(interactions.Button(
+            style=interactions.ButtonStyle.PRIMARY, label=f"🕘 Déjà croisés ({encounter_count})",
+            custom_id=f"lolview_open_encounters_{match_id}_{int(joueur)}",
+        ))
     return [interactions.ActionRow(*buttons[i:i + 5]) for i in range(0, len(buttons), 5)]
 
 
