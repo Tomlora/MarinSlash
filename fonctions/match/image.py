@@ -11,7 +11,7 @@ from utils.lol import elo_lp, dict_points
 from utils.emoji import emote_rank_discord
 import pandas as pd
 from .riot_api import get_image
-from .pro_team_logos import pro_team_logos
+from .pro_team_logos import player_logos
 from .image_modern2027_theme import readable
 from .utils import charger_font, range_value
 from fonctions.api_calls import getRanks
@@ -427,14 +427,15 @@ class ImageGenerationMixin:
             d.text((x_score-265, 720 + 190), str(
                         self.avgrank_enemy), font=font, fill=txt_ennemi)
 
-        logos = pro_team_logos(self, 64)
+        logos = player_logos(self, 64)
         pro_sides = {i // 5 for i in logos}
         logo_x = lineX - 42
         for side, y in enumerate(range(123 + 190, 724 + 190, 600)):
             color = txt_allie if side == 0 else txt_ennemi
             if side in pro_sides:
                 background = color_allie if side == 0 else color_ennemi
-                d.text((logo_x, y + 30), "PRO", font=charger_font(28),
+                title = "INFO" if any(i // 5 == side for i in getattr(self, "streamers", ())) else "PRO"
+                d.text((logo_x, y + 30), title, font=charger_font(26 if title == "INFO" else 28),
                        fill=readable(color, background), anchor="mm")
             d.text((x_level-10, y), 'LVL', font=font, fill=(color))
             # d.text((x_name, y), 'Name', font=font, fill=color)
@@ -680,7 +681,7 @@ class ImageGenerationMixin:
                             box=(x_dmg_taken + 150 + n, initial_y))
                     n += item_step
             if i in logos:
-                im.alpha_composite(logos[i], (logo_x - 32, initial_y))
+                im.alpha_composite(logos[i], (logo_x - 32, initial_y + 32 - logos[i].height // 2))
 
             initial_y += 200 if i == 4 else 100
         if not self.thisQ in ["ARAM", "CLASH ARAM"]:

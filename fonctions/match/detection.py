@@ -144,12 +144,17 @@ def _cs_lead(match, sides):
     return {leader: f"**{abs(a - b)} CS d’avance** ({max(a, b)} vs {min(a, b)})"}
 
 
+def _is_streamer(pro):
+    return bool(pro) and str(pro.get("role")).strip().casefold() == "streamer"
+
+
 def _player_notes(match, pro, role, pseudo, champion, overall, icon, lead):
     notes = defaultdict(list)
     if pro:
-        notes["observations_proplayers"].append(f"`PRO` **{_label(pro['joueur'])}**")
+        label = "TWITCH" if _is_streamer(pro) else "PRO"
+        notes["observations_proplayers"].append(f"`{label}` **{_label(pro['joueur'])}**")
         job, team = _label(pro["role"], 12), _label(pro["team_plug"], 22)
-        detail = f"{job} chez {team}" if team else job
+        detail = team if label == "TWITCH" else (f"{job} chez {team}" if team else job)
         if detail:
             notes["observations_proplayers"].append(detail.strip())
     _champion_notes(notes, champion, icon)
@@ -182,6 +187,7 @@ class DetectionMixin:
         self.pro_teams = {
             i: pros[account]["team_plug"] for i, account in enumerate(accounts) if account in pros
         }
+        self.streamers = {i for i, account in enumerate(accounts) if _is_streamer(pros.get(account))}
         overall = {key.lower(): value for key, value in getattr(self, "winrate_joueur", {}).items()}
         champions = {key.lower(): value for key, value in getattr(self, "winrate_champ_joueur", {}).items()}
         icons = [_champion_icon(name) for name in self.thisChampNameListe]

@@ -122,6 +122,23 @@ def test_pro_teams_follow_full_riot_id_and_scoreboard_order(bot, match):
     assert match.pro_teams == {}
 
 
+def test_streamers_match_the_full_account_without_a_second_query(bot, match):
+    match.thisRiotIdListe[0] = match.thisRiotIdListe[7]
+    match.thisRiotTagListe[0] = "ALT"
+    bot.db.lire_bdd_perso.return_value = pd.DataFrame([
+        dict(compte="hyperevelynn#EUW", joueur="Nyxel", role=" streamer ", team_plug=None),
+        dict(compte="marin#euw", joueur="Test", role="Streamer", team_plug="Solary"),
+    ]).T
+    text = render(bot, match)
+    bot.db.lire_bdd_perso.assert_called_once()
+    assert match.streamers == {3, 7}
+    assert match.pro_teams[3] == "Solary"
+    assert "`TWITCH` **Nyxel**" in text and "`PRO`" not in text
+    bot.db.lire_bdd_perso.side_effect = RuntimeError()
+    render(bot, match)
+    assert not match.streamers
+
+
 def test_no_jungle_before_analysis_then_early_attempts_only(bot, match):
     bot.db.lire_bdd_perso.side_effect = RuntimeError("Base pro indisponible")
     assert render(bot, match) == ""

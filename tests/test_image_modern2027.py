@@ -367,12 +367,34 @@ def test_pro_logos_only_change_the_right_column(modules, style):
     assert asyncio.run(render(m)).tobytes() == before.tobytes()
 
 
+@pytest.mark.parametrize("style", ["modern", "default", "light"])
+def test_streamers_share_the_last_column_with_teams(modules, style):
+    selector, current, _ = modules
+    m = sample()
+    if style == "light":
+        m.get_theme = AsyncMock(return_value=theme())
+    render = selector.build_modern_recap if style == "modern" else current.build_modern2027_recap
+    before = asyncio.run(render(m))
+    m.pro_teams = {1: "Solary", 7: "Inconnue"}
+    m.streamers = {1, 7}
+    after = asyncio.run(render(m))
+    assert ImageChops.difference(before.convert("RGB"), after.convert("RGB")).getbbox()[0] >= 1822
+    for top, row, x in [(278 if style == "modern" else 326, 1, 1871),
+                         (608 if style == "modern" else 646, 2, 1854)]:
+        cy = top + 71 + row * 52
+        pixels = set(after.convert("RGB").crop((x-14, cy-14, x+14, cy+14)).getdata())
+        assert (145, 70, 255) in pixels and (255, 255, 255) in pixels
+    m.thisQ = "FLEX"
+    assert not importlib.import_module("_test_recap_2027.pro_team_logos").player_logos(m, 40)
+
+
 def test_legacy_pro_column_keeps_all_six_items_aligned(modules, tmp_path):
     _, _, db = modules
     legacy = importlib.import_module("_test_recap_2027.image")
     m = sample()
     m.get_theme = AsyncMock(return_value=theme())
     m.pro_teams = {1: "Solary"}
+    m.streamers = {2}
     m.thisPosition, m.thisWinrateStat = "JUNGLE", 53
     m.version = {"n": dict(item="", profileicon="", champion="")}
     m.liste_ban, m.mastery_level, m.moba_ok = [], [10] * 10, False
@@ -393,6 +415,7 @@ def test_legacy_pro_column_keeps_all_six_items_aligned(modules, tmp_path):
                 assert page.getpixel((2560 + slot * step + 64, y))[:3] == (255, 165, 0)
         assert page.getpixel((3008, 445))[:3] == theme()[1]
         assert page.getpixel((3008, 545))[:3] != theme()[3]
+        assert (145, 70, 255) in set(page.convert("RGB").crop((2976, 613, 3040, 677)).getdata())
 
 
 @pytest.mark.skipif(not os.getenv("TEST_POSTGRES_DSN"), reason="PostgreSQL jetable en CI")
