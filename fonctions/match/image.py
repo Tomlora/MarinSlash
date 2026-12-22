@@ -11,6 +11,8 @@ from utils.lol import elo_lp, dict_points
 from utils.emoji import emote_rank_discord
 import pandas as pd
 from .riot_api import get_image
+from .pro_team_logos import pro_team_logos
+from .image_modern2027_theme import readable
 from .utils import charger_font, range_value
 from fonctions.api_calls import getRanks
 
@@ -425,8 +427,15 @@ class ImageGenerationMixin:
             d.text((x_score-265, 720 + 190), str(
                         self.avgrank_enemy), font=font, fill=txt_ennemi)
 
-        for y in range(123 + 190, 724 + 190, 600):
-            color = txt_allie if y == 123 + 190 else txt_ennemi
+        logos = pro_team_logos(self, 64)
+        pro_sides = {i // 5 for i in logos}
+        logo_x = lineX - 42
+        for side, y in enumerate(range(123 + 190, 724 + 190, 600)):
+            color = txt_allie if side == 0 else txt_ennemi
+            if side in pro_sides:
+                background = color_allie if side == 0 else color_ennemi
+                d.text((logo_x, y + 30), "PRO", font=charger_font(28),
+                       fill=readable(color, background), anchor="mm")
             d.text((x_level-10, y), 'LVL', font=font, fill=(color))
             # d.text((x_name, y), 'Name', font=font, fill=color)
 
@@ -662,12 +671,16 @@ class ImageGenerationMixin:
                    f'{int(self.thisDamageTakenListe[i]/1000) + int(self.thisDamageSelfMitigatedListe[i]/1000)}k', font=font, fill=fill_color)
             
 
+            # Aligner les six objets de 65 px de toute l'équipe avant la colonne PRO.
+            item_step = 68 if i // 5 in pro_sides else 80
             n = 0
             for image in self.allitems[i]:
                 if image != 0:
                     im.paste(await get_image("items", image, self.session, resize_x=65, resize_y=65, profil_version=self.version['n']['item']),
                             box=(x_dmg_taken + 150 + n, initial_y))
-                    n += 80
+                    n += item_step
+            if i in logos:
+                im.alpha_composite(logos[i], (logo_x - 32, initial_y))
 
             initial_y += 200 if i == 4 else 100
         if not self.thisQ in ["ARAM", "CLASH ARAM"]:

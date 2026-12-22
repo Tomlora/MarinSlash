@@ -13,7 +13,7 @@ from .image_modern_data import (
     _get_daily_stats, _get_player_summary, _get_rank, _participant_rank_text,
     _team_dragon_types, _team_totals,
 )
-from .image_modern_renderer import _preload_assets
+from .image_modern_renderer import _draw_pro_logos, _preload_assets
 from .image_modern_renderer_final import _dragon_badge
 from .image_modern_renderer_polish import (
     _format_average_rank, _format_signed_gold, _gold_diff_for_index, _team_average_rank,
@@ -334,6 +334,8 @@ class _Recap:
                     self.icon(f"item_{i}_{slots[j]}", x, cy-19, 38)
                 else:
                     self.box((x, cy-19, x+38, cy+19), t.background, t.border, radius=5)
+
+        _draw_pro_logos(self.canvas, self.draw, self.assets, indices, y, heading if t.custom else self.muted)
 
     def footer(self):
         t = self.theme

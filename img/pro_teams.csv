@@ -1,0 +1,273 @@
+tile,name,aliases,background,file
+0,Team Heretics,TH|Heretics,dark,1672933861879_Heretics-Full-Color.png
+1,Natus Vincere,NAVI,dark,1752746833620_NAVI_FullColor.png
+2,Team Vitality,VIT|Vitality,dark,1675865863968_Vitality_FullColor.png
+3,Shifters,SHFT,light,1765897071435_600px-Shifters_allmode.png
+4,GIANTX,,dark,1765897105091_GIANTX-logotype-white.png
+5,SK Gaming,SK,dark,1643979272144_SK_Monochrome.png
+6,Movistar KOI,MKOI,dark,1734012609283_MKOI_FullColor_Blue.png
+7,Fnatic,FNC,dark,1631819669150_fnc-2021-worlds.png
+8,Karmine Corp,KC|KCorp,dark,1704714951336_KC.png
+9,G2 Esports,G2,dark,G2-FullonDark.png
+10,Solary,SLY,dark,LFL-SLY-logo.png
+11,Galions,GL,dark,1734090136444_WHITE_GALIONS_LOGO.png
+12,Skillcamp,SC,dark,1766134108028_Skillcamp.png
+13,Ici Japon Corp,IJC|Ici Japon Corp. Esport|Ici Japon Corp Esports,light,1734090463019_Logo-IJC1.png
+14,TLN Pirates,TLNP,dark,1766134058603_TLNPirates.png
+15,Karmine Corp Blue,KCB|KC Blue|KCorp Blue,dark,1765897112519_WHITE.png
+16,Joblife,JL,light,1734359529263_JoblifeRed.png
+17,Vitality.Bee,VITB|Team Vitality Bee,dark,1704733356167_VITA.png
+18,ZYB,ZYB Esport,dark,1767950581466_ZYB_LOGO_PNG_2026.png
+19,Esprit Shonen,ES,dark,1766136918134_CopyofLogo-ES-Flat.png
+20,Los Ratones,LR,dark,1736206905390_LR1.png
+21,Berlin International Gaming,BIG,dark,1797072347043_big_w.png
+22,Unicorns of Love Sexy Edition,USE,dark,1674832383233_PRM_USE-FullColorDarkBG.png
+23,G2 NORD,G2N,dark,1797072408845_g2_w.png
+24,E Wie Einfach E-Sports,EWI|E WIE EINFACH,dark,1674832938539_MicrosoftTeams-image14.png
+25,Rossmann Centaurs,ROSS,dark,1734307301367_ROSS.png
+26,Kaufland Hangry Knights,KHK,light,1734307355268_KHK.png
+27,Eintracht Spandau,EINS,dark,1674832820210_PRM_EINS-FullColorDarkBG.png
+28,TeamOrangeGaming,TOG,dark,1758889281207_TOG.png
+29,VfB Stuttgart,VFB|VfB eSports,dark,1774439138920_VfB.png
+30,Eintracht Frankfurt,SGE,dark,1674832854605_SGE.png
+31,Movistar KOI Fénix,MKF,dark,1704458610869_6596f892741d1355702004.png
+32,UCAM Esports Club,UCAM|UCAM Esports,dark,1774563455909_ucam_c.png
+33,Heretics Academy,HRTS|Team Heretics Academy,dark,1661502137823_LOGOHERETICSPNG.png
+34,Barça Esports,BAR|FC Barcelona,dark,1639828813946_61b778236a9c9995719028.png
+35,GIANTX ITERO,,dark,1703256688027_658305af80d3b372217018.png
+36,LUA Gaming,LUA,dark,1715245265080_658435d7e218f402908540.png
+37,UB Alma Mater,UB,dark,1774563483977_alma_c.png
+38,FALKE ESPORTS,FLK,dark,1774563552660_falke_w.png
+39,Absolved,ABV,dark,1784185867070_ABVWhite21.png
+40,Verdant,VER,dark,1736206402275_VER1.png
+41,Brod & Friends,BROD|Brod n Friends,light,1784036686907_BrodLogo1.png
+42,Bulldog Esports,BDG,dark,1736206647522_BDG1.png
+43,Sørby Esports,SE|Sorby Esports,light,1784036614109_Srby_logo1.png
+44,Arctic Pandas,AP,dark,1767707446482_ap.png
+45,Bardicted to U,B2U,dark,1784036794871_b2ulogga1.png
+46,Lundqvist Lightside,LLS,dark,1736207650239_LLS1.png
+47,Rich Gang,RG|Rich Gang (Norwegian Team),dark,1784447284434_rg_w.png
+48,Ruddy Corporation,RUD,light,1767962931112_rud.png
+49,Epic Avalanche,EA,dark,1784036463315_EAlogohighreso1.png
+50,DMG Esports,DMG,dark,1736207774024_DMG1.png
+51,2 Massive,2M,dark,1784266718343_2mBW.png
+52,Deer Gaming,DEER,dark,1778583831293_COLORED_FINAL.png
+53,Volda E-sport,VES,dark,1784036361182_VES_LOGO1.png
+54,LEO,,dark,1767707264821_leo.png
+55,Dark Passage,DP|BBL Dark Passage,dark,1767801004393_DarkPassage_Logo_Dark_BeyazDolgu.png
+56,Shark Attack,SA,dark,1784629718506_SharkAttackWhiteLogo1.png
+57,Team Phoenix,PHX,light,1767800770056_Crest-Red.png
+58,DIA Ozarox Esports,DIA,dark,1775042249976_OzarOXLogo_white.png
+59,BoostGate Esports,BGT,dark,1737386212434_BoostGate.png
+60,PCIFIC Esports,PCF|PCIFIC,dark,1767800848871_PcificLogo2.png
+61,Bushido Wildcats,BW,dark,1767799893163_BW-KEDI-SARI-2.png
+62,Avella SU Esports,SU|SU Esports,dark,1767800932248_suprema-logo-3.png
+63,MAGAZA,MGZ,dark,1754902785731_EBL_MGZ-MonochromeDarkBG.png
+64,The Secret Club,TSC,dark,1754902519348_EBL_TSC-MonochromeDarkBG.png
+65,SPIKE Syndicate,SPK,dark,1776205305925_SPK_w.png
+66,Hooligans,HLG,dark,1785943823454_EBL_HLG-MonochromeDarkBG.png
+67,Croatian Flair,RXCF|Croatian Flair x RLX,dark,1776207835031_CFW1.png
+68,Lupus Esports,LUP,light,1776205469628_LUP_c.png
+69,Anubis Gaming,ANB|Anubis,light,1738571697908_logo.png
+70,JSK Gamefy,JSK|JSK Esports,dark,1775517135066_JSK_c.png
+71,BAAM Esports,BAM,light,1738571384294_.png
+72,GNG Amazigh,GNG,dark,1738571853483_FullcolorforDarkBG.png
+73,Disruptors,DS,dark,1783514963343_Logo_D_2.png
+74,Pyramid IV Esports,P4,light,1783864745315_Full-Color-for-Dark-BG-removebg-preview.png
+75,3BL GALAXY ESPORTS,3BL|3BL Esports,dark,1767880818037_Copyof3BLLOGO.png
+76,One More Esports,1M,dark,1738572035889_OneMoreEsportslogo3.4transaprentbackground.png
+77,LODIS,LDS,dark,1641900765750_lodis.png
+78,DV1 inStreamly,DV1|devils.one inStreamly,dark,1785588517304_dv1_w.png
+79,Forsaken,FSK|Forsaken (Polish Team),dark,1702894248711_1500_FSK_MONO.png
+80,BOMBA Team,BOOM,dark,1770648772201_Bombalogoyellow.png
+81,DOCISK,DOC,dark,1743505234603_LOGOTYP_DOCISK.png
+82,Barcząca Esports,BCE|Barcząca Esports by Yumisu,dark,1752041346581_KSB_LOGO_GLOWNE.png
+83,Anonymo,ANO|Anonymo Esports,dark,1774530455413_600px-Anonymo_Esports_2021_allmode.png
+84,Up2umedia Cebulaki,UP2U,dark,1785416188387_White_Cebulaki1.png
+85,Frites Esports Club,FEC|Frites Esports,dark,1767711449006_Frites_Esports_Club_Black-removebg-preview.png
+86,The Bandits,BAN|The Bandits Prime,light,1760942281523_tgFWzVsV_400x400.png
+87,mCon Esports,MCON,dark,MCon_esportslogo_square.png
+88,Senshi eSports,SNSH|Senshi eSports (Benelux Team),dark,1737451831210_SNSH_COLOR_LIGHTDARKBG.png
+89,Myth Esports,MYTH,dark,1704706801199_Myth_Esports_2023_Nov_allmode.png
+90,ZennIT,ZNT,dark,1671442841824_ZennIT.png
+91,Dynasty,DYN,dark,1767914106312_dyn_w.png
+92,Once Upon a Team,OUAT,light,1704706849093_Once_Upon_A_Teamlogo_square.webp
+93,NightBirds,NBS,dark,1739978270852_NBS_BIG.png
+94,CITA Kaizen,CKZ,dark,1768642464138_ckz.png
+95,UP2U Meavedron,MVE|Meavedron,light,1704376811202_Meavedronlogo.png
+96,EXILE Esports,EXE,dark,1739089858844_exile_color.png
+97,eSuba,ESB,dark,1705300013762_HM_ESB_logo.png
+98,BRUTE,BRT,dark,1643479836323_HM_BRT_white.png
+99,Bohemian Guardians,BG,dark,1776718185398_bohemian.png
+100,Onion Team,ONT,dark,1770636854068_image.png
+101,Valerion,VLR,dark,1782280666367_ValerionGold.png
+102,Team Phantasma,TP,light,TeamPhantasma.png
+103,Gamespace M.C.,GSMC|Gamespace Mediterranean College Esports,dark,GameSpaceMediterraneanCollegeeSports.png
+104,WLGaming,WLG|WLGaming Esports,light,WLGlogo.png
+105,TheParadOx Invaders,TPX,light,1773838306977_TpOXRed_Gold-removebg-preview.png
+106,Spartans EU,SPAR,dark,1773837632921_LogoWhitetextv1.png
+107,ALMO Players,ALMO,dark,1766149888302_Ogi7qeR.webp
+108,Hell ZeroLag,HELL|Hell ZeroLag Esports|Zerolag Esports,dark,ZRLLogowhite600x600.png
+109,HMBLE,HMB,dark,1767616780850_HMBLE_Submark_White.png
+110,TEAM AQUA,TA,light,1789451802113_Logo-TAASD-SfondoElaborato-Round_HD.png
+111,Colossal Gaming,CG,dark,1742216184064_Logomark-FullcolourfordarkBG.png
+112,GMBLERS Esports,GMB,dark,1737015399075_logo_interno.PNG
+113,Zena Esports,ZENA,light,1737015447766_ZenaRedlogo-ValerioPietroMarchisotta.png
+114,EKO Esports,EKO,dark,1704283880911_EKO_Esports_Emblem_Logo_Main.png
+115,TITANS,TTS,dark,1774831853783_TTS_w.png
+116,P11 Esports,P11,light,1767616969725_Logo_-P11Esports.png
+117,Dominion Goblins,GOB,light,1784499571939_goib_c.png
+118,Dream Esports,DRM,dark,1784472984056_drm_c.png
+119,Panelão LHC,LHC,dark,1784553835529_panelaoorange1.png
+120,Otter Side,OTS,dark,1784473275767_otter_c-Photoroom.png
+121,Way Gaming Esports,WG,dark,1784500521124_w_c.png
+122,Francesinhas,FCN,dark,1784474263923_fra_c.png
+123,NORTHERNGRADE ESPORTS,NGE,dark,1784499952260_cw.png
+124,Bubliki,BBK,dark,1784473969452_bub_c.png
+125,EXSAD,EXS,dark,1784499713140_exsad.png
+126,Capybara Esports,CE,dark,1784473760203_cap_c.png
+127,Hyperion,HYPE,dark,1784499418127_hyperionpng.png
+128,Tung Tung Bogi,TTB,light,1784474854075_ttb_c.png
+129,GD Esports,GDE,light,1770650387702_GDLOGO.png
+130,ZeroZone Gaming,ZZG,dark,1738418860840_ZZ_c.png
+131,White Dragons,WD,dark,1784474656428_wd_w.png
+132,Role Swappers,RSW,dark,1784474494828_role_c.png
+133,Hanwha Life Esports,HLE,dark,1631819564399_hle-2021-worlds.png
+134,T1,,light,1726801573959_539px-T1_2019_full_allmode.png
+135,BNK FEARX,BFX|FearX,dark,1734691810721_BFXfullcolorfordarkbg.png
+136,DN SOOPers,DNS,light,1767340467921_DN_SOOPerslogo_profile.webp
+137,HANJIN BRION,BRO|BRION,dark,1716454325887_Nowyprojekt.png
+138,Gen.G Esports,GEN|Gen.G,dark,1773829250929_GENGLOGO_GOLD.png
+139,Dplus KIA,DK,dark,1673260049703_DPlusKIALOGO11.png
+140,kt Rolster,KT,dark,kt_darkbackground.png
+141,NONGSHIM RED FORCE,NS,dark,NSFullonDark.png
+142,KIWOOM DRX,KRX|DRX,dark,1774247803537_horizontal_EN_Wh.png
+143,Dragons Esports,DRAG,light,1750353775144_drg_c.png
+144,FN Esports,FNE,dark,1750353923793_fn_c.png
+145,NextGeneration Esports,NG,light,1768185850233_logo_c-Photoroom.png
+146,Partizan Sangal,PXS,dark,1744190485577_EBL_PXS-MonochromeDarkBG.png
+147,BeFive,BE5,light,1706183570607_EBL_BE5-FullColorDarkBG.png
+148,GOAL esports,GOAL,dark,1741780171372_GOAL.png
+149,Team Insidious,IN5,dark,1715653079704_INSTeamInsidious12.png
+150,HowL Esports,HOWL,light,1766149765889_YEO-removebg-preview.png
+151,Gity Meavedronu,GIT,dark,1768974454288_GIT.png
+152,KIA.eSuba Academy,ESBA,light,1737532289040_esuba_star_pos.png
+153,Priority,PRT,dark,1768642536524_prt.png
+154,Ethereal Enigmas,EE,dark,1737531854063_full.png
+155,Divernex,DVX,light,1738240035428_Divernexcervena.png
+156,Diversion Gaming,DVG,dark,1716806223124_HM2nd_DVG.png
+157,Inside Games,ING,dark,1768974574192_ING_BIG.png
+158,Andromeda Gaming,AGG,dark,1768642432036_AGG.png
+159,Vitality Rising Bees,VRB,dark,1767950758330_CopyofRB_Logo_Yellow.png
+160,BK ROG Esports,BKR,light,1674127552169_BK-Rog-Esports-red.png
+161,Zephyr Esport,ZPR,dark,1767950882466_image231.png
+162,Project Conquerors,PCS,dark,1766134169864_projectConquerors.png
+163,Yumeea,YUA,dark,1767950820333_CopyofYumeeaW.png
+164,Karmine Corp Blue Stars,KCBS,dark,1766134364154_KCBluestars.png
+165,Caldya Esport,CLA,dark,1766135073553_Caldya.png
+166,Lille Esport,LIL,dark,1766134201581_LilleEsport.png
+167,French Flair,FK,dark,1766135308638_Logo_FF_Clair.png
+168,Lausanne Esports,ELS,dark,1766134280083_LausanneEsports.png
+169,Galions Sharks,GLSH,dark,1766134560844_GalionsSharks.png
+170,Crusaders,CRZ,dark,1738419752510_ryc_c.png
+171,Ronaldo Team,RDT,light,1777292848838_T2_Final.png
+172,GTZ Esports,GTZ,light,1738418639441_GTZ_c.png
+173,Elegance,ELG,light,1770127569998_1000018176-removebg-preview.png
+174,Rage Bait e-Sports,RAGE,dark,1753881427213_image.png
+175,Instituto Politecnico de Santarem,IPS,light,1770241620152_IPS_c_b.png
+176,Ovos Moles eSports,OVO,dark,1770127672695_LogoFullAllVersions.png
+177,Periquitos Zangados,PZG,dark,1770241774437_PZG_w.png
+178,Cuban Raft Raiders,CRR,dark,1770042984067_Full_color_for_dark_BG.png
+179,Cães de Agua,CDA,dark,1770127374773_image_2026-02-03_132043266.png
+180,Vantex,VE|Vantex Esports,light,1770043065099_VantexEsportspngLPLOL.png
+181,Keypulse Esports,KYP,dark,1738418592852_KYP.png
+182,StoneHenge Esports,SHE,dark,1774831918150_sh.png
+183,Aeterna Esports,ATA,dark,1774831963251_ChatGPTImage30mar202602_49_52.png
+184,Deacoy,DEA,dark,1767616873079_nuovofinal_dea_-_Luca_Alberton-removebg-preview.png
+185,Axolotl esports,AXL|Axolotl,light,1705525129905_LogoAxolotl.png
+186,La BOMBAS,BOMB,dark,1767707328732_bomb.png
+187,4 Swines & A Bum,FF15,light,1767707371607_ff15.png
+188,A One Man Army,AOMA,dark,1704706674136_AOMA_1500x1500.png
+189,GLORE,GLR,dark,1774530204931_GLORE-LogoPZ.png
+190,MISA Esports,MISA,dark,1737386153294_MisaEsports.png
+191,S2G Esports,S2G,dark,1767801126101_IMG_75671.png
+192,MAD Lions KOI,,dark,lolpros/mad-lions-koi/1794399435/192.webp
+193,Witchcraft,,light,lolpros/witchcraft/1794399727/192.webp
+194,Ancient Ones,,light,lolpros/ancient-ones/1794399759/192.webp
+195,Crystal Rose,,dark,lolpros/crystal-rose/1794399734/192.webp
+196,Team High Ground,THG,dark,lolpros/team-high-ground/1794399671/192.webp
+197,404 Multigaming e.V.,,dark,lolpros/404-multigaming-e-v/1794398832/192.webp
+198,AceGaming,,dark,lolpros/acegaming/1794399691/192.webp
+199,Babos Gaming,,dark,lolpros/babos-gaming/1794399693/192.webp
+200,BvP,,light,lolpros/bvp/1797117682/192.webp
+201,DKB XPERION NXT,,light,lolpros/dkb-xperion-nxt/1794399356/192.webp
+202,Hannover Esports e.V.,,dark,lolpros/hannover-esports-e-v/1794399679/192.webp
+203,Locked In,Locked In (Dutch Team),dark,lolpros/locked-in/1797115309/192.webp
+204,MT1 Esports,,dark,lolpros/mt1-esports/1794399678/192.webp
+205,No Need Orga,NNO,dark,lolpros/no-need-orga/1794399219/192.webp
+206,PvB,PvB (Swiss Team),light,lolpros/pvb/1794399741/192.webp
+207,regnum4games,,light,lolpros/regnum4games/1794399576/192.webp
+208,reGOLD eSport,,dark,lolpros/regold-esport/1797117728/192.webp
+209,Reveal Multigaming,,dark,lolpros/reveal-multigaming/1794399676/192.webp
+210,Team 300,,light,lolpros/team-300/1797117872/192.webp
+211,All for One Gaming,A41G,dark,lolpros/all-for-one-gaming/1794399192/192.webp
+212,CGN Esports,CGN,dark,lolpros/cgn-esports/1794399568/192.webp
+213,Circus Kittens,,dark,lolpros/circus-kittens/1794399674/192.webp
+214,LOOKSMAXXER,,dark,lolpros/looksmaxxer/1794399740/192.webp
+215,Spongecord Prime,,dark,lolpros/spongecord-prime/1794399677/192.webp
+216,Team Rift,,dark,lolpros/team-rift/1794399739/192.webp
+217,TOG Academy,TOGA|TeamOrangeGaming Academy,dark,lolpros/tog-academy/1794399577/192.webp
+218,Esport Factory,,dark,lolpros/esport-factory/1794399680/192.webp
+219,Kanji Esports,Kanji Esports KIN,light,lolpros/kanji-esports/1794399675/192.webp
+220,Münster Esports,,dark,lolpros/munster-esports/1794399562/192.webp
+221,NICE GUYS,,dark,lolpros/nice-guys/1794399588/192.webp
+222,Second Time Alive,,dark,lolpros/second-time-alive/1794399689/192.webp
+223,Actions Per Minute,,dark,lolpros/actions-per-minute/1794399570/192.webp
+224,Austrian Force willhaben,,light,lolpros/austrian-force-willhaben/1794398652/192.webp
+225,Back2TheGame,,dark,lolpros/back2thegame/1794399361/192.webp
+226,Beşiktaş Esports,,light,lolpros/besiktas-esports/1794398617/192.webp
+227,BlueWhites,,dark,lolpros/bluewhites/1794399522/192.webp
+228,Conviction,,light,lolpros/conviction/1794399627/192.webp
+229,Eternal Fire,,dark,lolpros/eternal-fire/1794399375/192.webp
+230,GameWard,,dark,lolpros/gameward/1794398483/192.webp
+231,KAOS e-sport,,dark,lolpros/kaos-e-sport/1794399562/192.webp
+232,MY STAR,,dark,lolpros/my-star/1794399579/192.webp
+233,NORD Esports,,dark,lolpros/nord-esports/1794399317/192.webp
+234,Oxygen Gaming,,dark,lolpros/oxygen-gaming/1794399515/192.webp
+235,Papara SuperMassive,,dark,lolpros/papara-supermassive/1794399161/192.webp
+236,Ramboot Club,,light,lolpros/ramboot-club/1794399258/192.webp
+237,RedPack eSports,,light,lolpros/redpack-esports/1794399721/192.webp
+238,Rogue,,dark,lolpros/rogue/1794398398/192.webp
+239,Team France,,dark,lolpros/team-france/1797120432/192.webp
+240,Team Refuse,,dark,lolpros/team-refuse/1794398839/192.webp
+241,Team Sweden,,dark,lolpros/team-sweden/1797122956/192.webp
+242,Twisted Minds,,light,lolpros/twisted-minds/1794399353/192.webp
+243,ULF Esports,,dark,lolpros/ulf-esports/1794399563/192.webp
+244,Veni Vidi Vici,Veni Vidi Vici (Spanish Team),dark,lolpros/veni-vidi-vici/1794399463/192.webp
+245,ZETA,,dark,lolpros/zeta/1794399225/192.webp
+246,Team Mentality,,dark,lolpros/team-mentality/1794399577/192.webp
+247,Geekay Esports,,dark,lolpros/geekay-esports/1794399190/192.webp
+248,Lenovo Legion Honvéd,,dark,lolpros/lenovo-legion-honved/1794399599/192.webp
+249,Zero Tenacity,,light,lolpros/zero-tenacity/1794399036/192.webp
+250,Venomcrest Esports,,dark,lolpros/venomcrest-esports/1794399417/192.webp
+251,Guasones,,dark,lolpros/guasones/1794399241/192.webp
+252,Team BDS Academy,BDS Academy,dark,lolpros/team-bds-academy/1794399230/192.webp
+253,Gentle Mates,M8,dark,lolpros/gentle-mates/1794399421/192.webp
+254,StormMedia FMS,,dark,lolpros/stormmedia-fms/1794399634/192.webp
+255,Underworld Esports,,light,lolpros/underworld-esports/1794399581/192.webp
+256,FlameHard,,dark,lolpros/flame-hard/1794399509/192.webp
+257,Leões Porto Salvo Esports,,dark,lolpros/leoes-porto-salvo-esports/1794399507/192.webp
+258,Crvena zvezda Esports,,dark,lolpros/crvena-zvezda-esports/1794398682/192.webp
+259,NNO Prime,,dark,lolpros/nno-prime/1794399331/192.webp
+260,GameWard Academy,,light,lolpros/gameward-academy/1794399114/192.webp
+261,IZI Elyandra,,light,lolpros/izi-elyandra/1794399113/192.webp
+262,Solary Academy,,light,lolpros/solary-academy/1794399098/192.webp
+263,Zerance,,dark,lolpros/zerance/1794399385/192.webp
+264,Team du Sud,,light,lolpros/team-du-sud/1794399304/192.webp
+265,IZI Dream,,dark,lolpros/izidream/1794398793/192.webp
+266,Team Oplon,,dark,lolpros/team-oplon/1794398502/192.webp
+267,G2 Hel,,dark,lolpros/g2-hel/1794399296/192.webp
+268,SK Gaming Prime,,dark,lolpros/sk-gaming-prime/1794398493/192.webp
+269,Fnatic TQ,,dark,lolpros/fnatic-tq/1794398494/192.webp
+270,LDLC OL,,dark,lolpros/ldlc-ol/1794398475/192.webp
+271,Team GO,,light,lolpros/team-go/1794399263/192.webp

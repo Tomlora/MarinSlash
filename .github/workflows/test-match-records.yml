@@ -3,6 +3,10 @@ name: Tests MatchLoL records
 on:
   push:
     paths:
+      - "fonctions/match/image.py"
+      - "fonctions/match/pro_team_logos.py"
+      - "img/pro_teams.*"
+      - "scripts/build_pro_team_logos.py"
       - "fonctions/match/image_modern*.py"
       - "scripts/enable_modern2027.sql"
       - "tests/test_image_modern2027.py"
@@ -50,6 +54,10 @@ on:
       - ".github/workflows/test-match-records.yml"
   pull_request:
     paths:
+      - "fonctions/match/image.py"
+      - "fonctions/match/pro_team_logos.py"
+      - "img/pro_teams.*"
+      - "scripts/build_pro_team_logos.py"
       - "fonctions/match/image_modern*.py"
       - "scripts/enable_modern2027.sql"
       - "tests/test_image_modern2027.py"
