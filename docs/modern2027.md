@@ -50,14 +50,23 @@ L'analyse du lobby reconnaît les comptes EUW par leur Riot ID complet, tag incl
 Pour chaque joueur reconnu, le récap cherche son équipe (`data_proplayers.team_plug`)
 dans le [catalogue local](../img/pro_teams.csv). Le nom ou un alias doit correspondre
 en entier, sans tenir compte de la casse, des accents et de la ponctuation. Si le
-logo manque, la ligne reste vide à droite. Chaque camp affiche le titre **PRO**
-uniquement s'il a au moins un logo.
+logo manque, aucun autre club ne le remplace. Chaque camp affiche **PRO**
+s'il a au moins un logo d'équipe, ou **INFO** en présence d'un streamer.
 
 Les formats `modern` et `modern2027` utilisent la marge à droite des six objets.
 Le format `legacy` rapproche les objets dans le camp concerné. Chaque logo garde
 son propre fond opaque clair ou sombre, y compris sur la ligne du joueur suivi.
 
 ![Même partie fictive en thème sombre à gauche et clair à droite](pro_teams.png)
+
+Le rôle `Streamer` de `data_proplayers` affiche le
+[logo Twitch](https://github.com/simple-icons/simple-icons/blob/develop/icons/twitch.svg)
+sur fond violet. Il peut cohabiter avec le club dans la même colonne.
+Pour l'attribuer, utiliser `/lol_pro add_joueur` avec le rôle `Streamer` et le
+Riot ID complet. Le logo indique le statut de streamer, indépendamment du direct.
+Les abonnements aux notifications Twitch ne fournissent aucun identifiant Riot.
+
+![Récap fictif avec Twitch seul et avec un club, en sombre et en clair](ranked_twitch.png)
 
 Les logos proviennent des classements de LoL Esports, notamment en
 [LEC](https://lolesports.com/en-US/tournament/115548681802226458/overview)

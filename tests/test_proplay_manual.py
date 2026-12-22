@@ -26,6 +26,7 @@ class ManualProplayValidationTests(unittest.TestCase):
         self.assertEqual(normalize_role("bot"), "ADC")
         self.assertEqual(normalize_role("jg"), "Jungle")
         self.assertEqual(normalize_role("Support"), "Support")
+        self.assertEqual(normalize_role(" streamer "), "Streamer")
 
     def test_region_is_uppercase_and_validated(self):
         self.assertEqual(normalize_region("euw"), "EUW")

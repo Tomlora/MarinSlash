@@ -18,7 +18,7 @@ from .image_modern_data import (
     _get_daily_stats, _get_player_local_index, _get_player_summary, _get_rank,
     _participant_rank_text, _team_objectives, _team_totals,
 )
-from .pro_team_logos import pro_team_logos
+from .pro_team_logos import player_logos
 
 
 async def _preload_assets(match: Any) -> Dict[str, Any]:
@@ -75,8 +75,10 @@ async def _preload_assets(match: Any) -> Dict[str, Any]:
     assets = dict(zip(keys, values))
     for alias, source_key in aliases.items():
         assets[alias] = assets[source_key]
-    for i, logo in pro_team_logos(match, 40).items():
+    for i, logo in player_logos(match, 40).items():
         assets[f"pro_{i}"] = logo
+        if i in getattr(match, "streamers", ()):
+            assets[f"twitch_{i}"] = logo
     return assets
 
 
@@ -219,7 +221,8 @@ def _draw_pro_logos(canvas, draw, assets, indices, y, heading):
     x = 1854
     if not any(f"pro_{i}" in assets for i in indices):
         return
-    _draw_text(draw, (x, y + 14), "PRO", _font(14), heading, anchor="ma")
+    title = "INFO" if any(f"twitch_{i}" in assets for i in indices) else "PRO"
+    _draw_text(draw, (x, y + 14), title, _font(14), heading, anchor="ma")
     for row, i in enumerate(indices):
         logo = assets.get(f"pro_{i}")
         if logo is not None:

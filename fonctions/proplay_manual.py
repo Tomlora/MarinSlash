@@ -20,6 +20,7 @@ ROLE_ALIASES = {
     "bot": "ADC",
     "support": "Support",
     "supp": "Support",
+    "streamer": "Streamer",
 }
 
 _REGION_PATTERN = re.compile(r"^[A-Z0-9]{2,6}$")
@@ -119,7 +120,7 @@ def normalize_role(value: object) -> str:
     role = ROLE_ALIASES.get(raw_role.casefold())
     if role is None:
         raise ManualProplayError(
-            "Rôle invalide. Valeurs acceptées : Top, Jungle, Mid, ADC, Support."
+            f"Rôle invalide. Choisis parmi {', '.join(ROLE_VALUES)}."
         )
     return role
 
