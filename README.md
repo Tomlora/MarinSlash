@@ -39,6 +39,8 @@ etc...
 
 Les fonctions Discord sont repertoriées dans le dossier cogs.
 
+[Retrouver les commandes Discord après les regroupements](docs/commandes-discord.md)
+
 
 ## Projet 1 : LeagueofLegends
 

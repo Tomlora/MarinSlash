@@ -79,7 +79,7 @@ parameters_commun_stats_lol = [
             SlashCommandChoice(name='aram', value='ARAM')]),
     SlashCommandOption(
         name='grouper',
-        description='Grouper par joueur ou personne ? (Fonctionne uniquement avec games)',
+        description='Regrouper les comptes par utilisateur Discord ?',
         type=interactions.OptionType.BOOLEAN,  
         required=False),
     SlashCommandOption(
@@ -145,7 +145,7 @@ parameters_nbgames = [
             SlashCommandChoice(name='20', value=20)]),
     SlashCommandOption(
         name='grouper',
-        description='Grouper par joueur ou personne ? (Fonctionne uniquement avec games)',
+        description='Regrouper les comptes par utilisateur Discord ?',
         type=interactions.OptionType.STRING,
         required=False,
         choices=[
@@ -306,21 +306,6 @@ def tri_riot_id(df, riot_id, riot_tag, title):
     df = df[(df['riot_id'] == riot_id) & (df['riot_tagline'] == riot_tag)]
     title += f' pour {riot_id}'
     return riot_id, riot_tag, df, title
-
-def tri_champion(champion, df, title):
-    champion = champion.capitalize()
-    df = df[df['champion'] == champion]
-    title += f' sur {champion}'
-    return champion, df, title
-
-def tri_occurence(df, colonne, nb_parties):
-    occurences = df[colonne].value_counts()
-
-    mask = df[colonne].isin(occurences.index[occurences >= nb_parties])
-
-    df = df[mask]
-            
-    return df 
 
 def load_timeline(timeline):
     df_timeline = pd.DataFrame(
@@ -1203,215 +1188,70 @@ class analyseLoL(Extension):
     async def stats_lol(self, ctx: SlashContext):
         pass
 
-    @stats_lol.subcommand('kills',
-                          sub_cmd_description='Statistiques sur les kills',
-                          options=[SlashCommandOption(
-                              name='calcul',
-                              description='quel type de calcul ?',
-                              type=interactions.OptionType.STRING,
-                              required=True,
-                              choices=[SlashCommandChoice(name='comptage', value='count')]),
-                              SlashCommandOption(
-                              name='nb_parties',
-                              description='Combien de parties minimum ?',
-                              type=interactions.OptionType.INTEGER,
-                              required=False,
-                              min_value=1
-                          )
-                          ] + parameters_commun_stats_lol)
-    async def stats_lol_kills(self,
-                              ctx: SlashContext,
-                              calcul: str,
-                              season: int = None,
-                              role: str = None,
-                              champion: str = None,
-                              mode_de_jeu: str = None,
-                              nb_parties: int = 1,
-                              grouper:bool = False,
-                              top: int = 20,
-                              view: str = 'global'
-                              ):
-
+    @stats_lol.subcommand(
+        "kills",
+        sub_cmd_description="Classement des multikills ou des solokills",
+        options=[
+            SlashCommandOption(name="classement", description="Multikills par défaut",
+                               type=interactions.OptionType.STRING, required=False, choices=[
+                                   SlashCommandChoice(name="Multikills", value="kills"),
+                                   SlashCommandChoice(name="Solokills", value="solokills"),
+                               ]),
+            SlashCommandOption(name="nb_parties", description="Minimum de parties par joueur après filtrage",
+                               type=interactions.OptionType.INTEGER, required=False, min_value=1),
+        ] + parameters_commun_stats_lol,
+    )
+    async def stats_lol_kills(self, ctx: SlashContext, classement: str = "kills",
+                              season: int = None, role: str = None, champion: str = None,
+                              mode_de_jeu: str = None, nb_parties: int = 1,
+                              grouper: bool = False, top: int = 20, view: str = "global"):
         await ctx.defer(ephemeral=False)
         season = await resolve_season(season)
-
         df = get_data_matchs(
-            'matchs.kills, matchs.double, matchs.triple, matchs.quadra, matchs.penta, matchs.solokills', season, int(ctx.guild_id), view)
+            "matchs.double, matchs.triple, matchs.quadra, matchs.penta, matchs.solokills",
+            season, int(ctx.guild_id), view,
+        )
+        if champion:
+            df = df[df["champion"].str.casefold() == champion.casefold()]
+        if mode_de_jeu:
+            df = df[df["mode"] == mode_de_jeu]
+        if role:
+            df = df[df["role"] == role]
 
-        title = f'Kills'
+        solo = classement == "solokills"
+        order = ["solokills"] if solo else ["penta", "quadra", "triple", "double", "solokills"]
+        groups = df.groupby("discord" if grouper else "riot_id")
+        ranks = groups[order].sum()
+        ranks["nbgames"] = groups.size()
+        ranks = ranks[ranks["nbgames"] >= nb_parties]
+        if solo:
+            ranks = ranks[ranks["solokills"] > 0]
+            order.append("nbgames")
+        ranks = ranks.sort_values(order, ascending=False).head(top)
+        if ranks.empty:
+            return await ctx.send("Aucun joueur pour ces critères.")
 
-
-        if season != 0:
-            df[df['season'] == season]
-
-
-        grp_name = 'discord' if grouper else 'riot_id'    
-
-
-        if champion != None:
-            champion, df, title = tri_champion(champion, df, title)
-
-        if mode_de_jeu != None:
-            df = df[df['mode'] == mode_de_jeu]
-            title += f' en {mode_de_jeu}'
-
-        if role != None:
-            df = df[df['role'] == role]
-            title += f' ({role})'
-
-        df = tri_occurence(df, 'champion', nb_parties)
-
-        title += f' ({calcul})'
-
-        if calcul == 'count':
-
-
-            df = df.groupby(grp_name).agg(
-                {'double': ['sum', 'count'], 'triple': 'sum', 'quadra': 'sum', 'penta': 'sum', 'solokills' : 'sum'})
-            df.columns = pd.Index([e[0] + "_" + e[1].upper()
-                                  for e in df.columns.tolist()])
-            df.rename(columns={'double_SUM': 'double', 'double_COUNT': 'nbgames', 'triple_SUM': 'triple',
-                      'quadra_SUM': 'quadra', 'penta_SUM': 'penta', 'solokills_SUM' : 'solokills'}, inplace=True)  # doubleCount sert à compter le nombre de games
-
-            df.sort_values(['penta', 'quadra', 'triple', 'double', 'solokills'], ascending=[
-                           False, False, False, False, False], inplace=True)
-
-
-        txt = ""
+        title = "Solokills" if solo else "Multikills"
         embeds = []
-
-        for joueur, data in df.iterrows():
-            joueur = '<@' + str(joueur) + '>' if grouper else joueur
-            line = f'\n**{joueur}** : **{data["penta"]}** penta, **{data["quadra"]}** quadra, **{data["triple"]}** triple, **{data["double"]}** double | **{data["solokills"]}** solokills | **{data["nbgames"]}** games'
-
-            if len(txt) + len(line) >= 2000:
-                embed = interactions.Embed(title="Stats des joueurs", description=txt, color=0x00ff00)
-                embeds.append(embed)
-                txt = ""
-
-            txt += line
-
-        # Ajouter le dernier embed
-        if txt:
-            embed = interactions.Embed(title="Stats des joueurs", description=txt, color=0x00ff00)
-            embeds.append(embed)
-
-        paginator = Paginator.create_from_embeds(
-                    self.bot,
-                    *embeds)
-
+        text = ""
+        for joueur, data in ranks.iterrows():
+            name = f"<@{joueur}>" if grouper else joueur
+            games, kills = int(data["nbgames"]), int(data["solokills"])
+            line = f"**{name}** : "
+            if not solo:
+                line += ", ".join(f"**{int(data[key])}** {key}" for key in order[:-1]) + " | "
+            line += f"**{kills}** solokills | **{games}** parties"
+            if solo:
+                line += f" ({kills / games:.2f} par partie)"
+            if len(text) + len(line) > 4000:
+                embeds.append(interactions.Embed(title=title, description=text, color=0x00ff00))
+                text = ""
+            text += line + "\n"
+        embeds.append(interactions.Embed(title=title, description=text, color=0x00ff00))
+        paginator = Paginator.create_from_embeds(self.bot, *embeds)
         paginator.show_select_menu = True
         await paginator.send(ctx)
 
-
-    @stats_lol.subcommand('solokills',
-                          sub_cmd_description='Statistiques sur les solokills',
-                          options=[SlashCommandOption(
-                              name='calcul',
-                              description='quel type de calcul ?',
-                              type=interactions.OptionType.STRING,
-                              required=True,
-                              choices=[SlashCommandChoice(name='comptage', value='count')]),
-                              SlashCommandOption(
-                              name='nb_parties',
-                              description='Combien de parties minimum ?',
-                              type=interactions.OptionType.INTEGER,
-                              required=False,
-                              min_value=1
-                          )
-                          ] + parameters_commun_stats_lol)
-    async def stats_lol_solokills(self,
-                              ctx: SlashContext,
-                              calcul: str,
-                              season: int = None,
-                              role: str = None,
-                              champion: str = None,
-                              mode_de_jeu: str = None,
-                              nb_parties: int = 1,
-                              grouper:bool = False,
-                              top: int = 20,
-                              view: str = 'global'
-                              ):
-
-        await ctx.defer(ephemeral=False)
-        season = await resolve_season(season)
-
-        df = get_data_matchs(
-            'matchs.kills, matchs.double, matchs.triple, matchs.quadra, matchs.penta, matchs.solokills', season, int(ctx.guild_id), view)
-
-        title = f'Solokills'
-
-
-        if season != 0:
-            df[df['season'] == season]
-
-
-        grp_name = 'discord' if grouper else 'riot_id'    
-
-
-        if champion != None:
-            champion, df, title = tri_champion(champion, df, title)
-
-        if mode_de_jeu != None:
-            df = df[df['mode'] == mode_de_jeu]
-            title += f' en {mode_de_jeu}'
-
-        if role != None:
-            df = df[df['role'] == role]
-            title += f' ({role})'
-
-        df = tri_occurence(df, 'champion', nb_parties)
-
-        title += f' ({calcul})'
-
-        if calcul == 'count':
-
-
-            df = df.groupby(grp_name).agg(
-                {'solokills': ['sum', 'count']})
-            df.columns = pd.Index([e[0] + "_" + e[1].upper()
-                                  for e in df.columns.tolist()])
-            df.rename(columns={'solokills_SUM' : 'solokills', 'solokills_COUNT' : 'nbgames'}, inplace=True) 
-
-            # Supprimer ceux ayant 0
-            df = df[(df['solokills'] > 0) & (df['nbgames'] > 0)]
-
-
-
-            # Éviter la division par zéro : remplacer 0 par np.nan temporairement pour éviter inf
-            df['solokills/games'] = df['solokills'] / df['nbgames']
-
-
-            df.sort_values(['solokills', 'nbgames'], ascending=[False, False], inplace=True)
-
-
-        txt = ""
-        embeds = []
-
-        for joueur, data in df.iterrows():
-            joueur = '<@' + str(joueur) + '>' if grouper else joueur
-            line = f'\n**{joueur}** : **{int(data["solokills"])}** solokills | **{int(data["nbgames"])}** parties ({round(data["solokills/games"],2)} solokills / games) '
-
-            if len(txt) + len(line) >= 2000:
-                embed = interactions.Embed(title="Stats des joueurs", description=txt, color=0x00ff00)
-                embeds.append(embed)
-                txt = ""
-
-            txt += line
-
-        # Ajouter le dernier embed
-        if txt:
-            embed = interactions.Embed(title="Stats des joueurs", description=txt, color=0x00ff00)
-            embeds.append(embed)
-
-        paginator = Paginator.create_from_embeds(
-                    self.bot,
-                    *embeds)
-
-        paginator.show_select_menu = True
-        await paginator.send(ctx)
-
-        
     # @stats_lol.subcommand('ecart_gold',
     #                       sub_cmd_description='Statistiques sur les Ecart gold',
     #                       options=[SlashCommandOption(

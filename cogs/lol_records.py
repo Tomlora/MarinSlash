@@ -288,7 +288,8 @@ class LolRecords(Extension):
 
     @slash_command(
         name="lol_records_demo",
-        description="Tester le récap fictif et toutes les situations de records sans lancer de game",
+        dm_permission=False,
+        description="Prévisualiser les records fictifs (propriétaire du bot uniquement)",
         options=[SlashCommandOption(
             name="scenario",
             description="Choisir un cas de test (modifiable ensuite avec le menu)",
@@ -301,6 +302,8 @@ class LolRecords(Extension):
         )],
     )
     async def lol_records_demo(self, ctx: SlashContext, scenario: str = "none"):
+        if ctx.author.id != getattr(self.bot.app, "owner_id", None):
+            return await ctx.send("Démonstration réservée au propriétaire du bot.", ephemeral=True)
         if scenario not in DEMO_SCENARIOS:
             scenario = "none"
         await ctx.defer(ephemeral=True)

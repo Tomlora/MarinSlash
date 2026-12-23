@@ -1743,52 +1743,49 @@ class LeagueofLegends(Extension):
             await ctx.send("Tu n'as pas l'autorisation nécessaire")
 
     @slash_command(name="test_api_moba",
-                   description="Teste l'APi Mobalytics",
+                   description="Diagnostic Mobalytics réservé au propriétaire du bot",
+                   dm_permission=False,
                    default_member_permissions=interactions.Permissions.MANAGE_GUILD)
     async def test_api_m(self, ctx: SlashContext):
-        await ctx.defer(ephemeral=False)
+        if ctx.author.id != getattr(self.bot.app, "owner_id", None):
+            return await ctx.send("Diagnostic réservé au propriétaire du bot.", ephemeral=True)
+        await ctx.defer(ephemeral=True)
         resp = await test_mobalytics_api()
-        await ctx.send(f'{resp}')
+        await ctx.send(str(resp), ephemeral=True)
 
-    @slash_command(name='chargement_ancienne_game',
-                   description='Charger des stats ancienne game')
-    async def chargement_ancienne_game(self, ctx: SlashContext):
-        pass
-
-    @chargement_ancienne_game.subcommand('image',
-                                          sub_cmd_description="Charger le résumé d'une partie",
-                                          options=[
-                                              SlashCommandOption(name="match_id",
-                                                                 description="Id du match EUW1...",
-                                                                 type=interactions.OptionType.STRING,
-                                                                 required=True)])
-    async def load_resume(self, ctx: SlashContext, match_id):
+    @slash_command(
+        name="chargement_ancienne_game",
+        description="Charger un récap sauvegardé",
+        options=[
+            SlashCommandOption(name="match_id", description="ID du match EUW1...",
+                               type=interactions.OptionType.STRING, required=True),
+            SlashCommandOption(name="format", description="Résumé complet par défaut",
+                               type=interactions.OptionType.STRING, required=False, choices=[
+                                   interactions.SlashCommandChoice(name="Résumé complet", value="resume_complet"),
+                                   interactions.SlashCommandChoice(name="Image seule", value="image"),
+                               ]),
+        ],
+    )
+    async def load_embed(self, ctx: SlashContext, match_id: str, format: str = "resume_complet"):
         await ctx.defer()
-
-        data = (await asyncio.to_thread(lire_bdd_perso, f'''SELECT * from match_images where match_id = '{match_id}' ''', index_col='match_id')).T
-        image_bytes = data['image'].values[0]
-        await ctx.send(files=interactions.File(io.BytesIO(image_bytes), file_name='resume_save.png'))
-
-    @chargement_ancienne_game.subcommand('resume_complet',
-                                          sub_cmd_description="Charger le résumé d'une partie",
-                                          options=[
-                                              SlashCommandOption(name="match_id",
-                                                                 description="Id du match EUW1...",
-                                                                 type=interactions.OptionType.STRING,
-                                                                 required=True)])
-    async def load_embed(self, ctx: SlashContext, match_id):
-        await ctx.defer()
-
-        data = (await asyncio.to_thread(lire_bdd_perso, f'''SELECT match_embed.match_id, match_images.image, match_embed.joueur, match_embed.data from match_embed
-                              inner join match_images on match_embed.match_id = match_images.match_id
-                              where match_embed.match_id = '{match_id}' and match_images.match_id = '{match_id}' ''', index_col='match_id')).T
+        if format == "image":
+            query = "SELECT match_id, image FROM match_images WHERE match_id = :match_id"
+        else:
+            query = """SELECT e.match_id, i.image, e.joueur, e.data FROM match_embed e
+                       INNER JOIN match_images i ON e.match_id = i.match_id
+                       WHERE e.match_id = :match_id"""
+        data = (await asyncio.to_thread(lire_bdd_perso, query, index_col="match_id",
+                                        params={"match_id": match_id})).T
+        if data.empty:
+            return await ctx.send("Aucun récap sauvegardé pour ce match et ce format.")
+        resume = interactions.File(io.BytesIO(data["image"].values[0]), file_name="resume_save.png")
+        if format == "image":
+            return await ctx.send(files=resume)
 
         data_binary = data['data'].values[0]
 
         original_embed = (await asyncio.to_thread(pickle.loads, data_binary))
 
-        image_bytes = data['image'].values[0]
-        resume = interactions.File(io.BytesIO(image_bytes), file_name='resume_save.png')
         original_embed.set_image(url='attachment://resume_save.png')
 
         records_button = None

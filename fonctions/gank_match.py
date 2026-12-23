@@ -1,6 +1,6 @@
 import pandas as pd
 import interactions
-from interactions import Extension, SlashContext, SlashCommandOption, slash_command
+from interactions import SlashContext
 from interactions.ext.paginators import Paginator
 
 from fonctions.gestion_bdd import lire_bdd_perso
@@ -58,26 +58,14 @@ SIDE_LABELS = {
 }
 
 
-class LolGanks(Extension):
+class GankMatch:
+    """Vue par match sans compte Riot, y compris si seule la chronologie existe."""
+
     def __init__(self, bot):
-        self.bot: interactions.Client = bot
+        self.bot = bot
 
-    @slash_command(
-        name="lol_ganks",
-        description="Affiche une analyse lisible des ganks d'une partie LoL",
-        options=[
-            SlashCommandOption(
-                name="match_id",
-                description="ID Riot du match, ex. EUW1_1234567890 (le numéro seul fonctionne aussi)",
-                type=interactions.OptionType.STRING,
-                required=True,
-            )
-        ],
-    )
-    async def lol_ganks(self, ctx: SlashContext, match_id: str):
-        await ctx.defer(ephemeral=False)
-
-        normalized_match_id = self._normalize_match_id(match_id)
+    async def send(self, ctx: SlashContext, match_id: str, *, events_only: bool = False):
+        normalized_match_id = self.normalize_match_id(match_id)
 
         summaries = lire_bdd_perso(
             """
@@ -110,7 +98,10 @@ class LolGanks(Extension):
         embeds = []
         tracked_team_ids = self._tracked_team_ids(summaries)
 
-        if summaries.empty:
+        if events_only:
+            if events.empty:
+                return await ctx.send("Aucune tentative de gank enregistrée pour cette partie.")
+        elif summaries.empty:
             embeds.append(self._build_missing_summary_embed(normalized_match_id, len(events)))
         else:
             for _, summary in summaries.iterrows():
@@ -142,7 +133,7 @@ class LolGanks(Extension):
         await paginator.send(ctx)
 
     @staticmethod
-    def _normalize_match_id(match_id: str) -> str:
+    def normalize_match_id(match_id: str) -> str:
         value = str(match_id or "").strip().upper()
         if value.isdigit():
             return f"EUW1_{value}"
@@ -156,7 +147,7 @@ class LolGanks(Extension):
         if summaries.empty or "team_id" not in summaries.columns:
             return team_ids
         for value in summaries["team_id"]:
-            clean = LolGanks._clean(value)
+            clean = GankMatch._clean(value)
             if clean is not None:
                 team_ids.add(int(clean))
         return team_ids
