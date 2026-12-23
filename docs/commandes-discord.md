@@ -24,6 +24,7 @@ Le classement retient ensuite les `top` premiers, 20 par défaut.
 ## Disponibilité
 
 - `/predict_victory` consulte les prédictions enregistrées. La commande en direct reste masquée tant que `PREDICTIONS_ENABLED` est désactivé.
-- `/competition_lol calendrier` reste disponible. L'inscription et le vote sont suspendus car les pronostics n'étaient pas enregistrés. Fantasy et les JO conservent leurs commandes.
+- `/competition_lol calendrier` reste disponible. L'inscription et le vote sont suspendus car les pronostics n'étaient pas enregistrés. Les JO conservent leurs commandes.
+- [Fantasy LoL 2027](fantasy-2027.md) regroupe la LFL, le LEC et les LCS. Commence par `/fantasy status` ou `/fantasy ligues`. La limite commune est affichée dans `/fantasy calendrier`.
 - Le propriétaire du bot peut utiliser `/lol_records_demo` et `/test_api_moba` sur un serveur. Ce dernier diagnostic conserve aussi sa permission Discord de gestion du serveur.
 - Le formulaire d'exemple `/my_cool_modal` a été retiré.

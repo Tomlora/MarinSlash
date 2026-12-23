@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
 
 import interactions
@@ -12,9 +13,15 @@ from interactions import (
     slash_command,
 )
 
-from fonctions.fantasy.database import active_competitions, schema_is_ready
+from fonctions.fantasy.calendar import get_calendar
+from fonctions.fantasy.display import calendar_text, lineup_text, standings_text
+from fonctions.fantasy.lineups import get_lineup
+from fonctions.fantasy.models import RosterSlot
+from fonctions.fantasy.standings import standings
 from fonctions.fantasy.service import (
     FantasyServiceError,
+    available_assets,
+    list_leagues,
     create_league,
     get_draft_board,
     get_league,
@@ -31,6 +38,11 @@ STATUS_LABELS = {
     "finished": "Terminée",
     "cancelled": "Annulée",
 }
+
+
+def league_option():
+    return SlashCommandOption(name="league_id", description="Numéro de la Fantasy",
+                              type=OptionType.INTEGER, min_value=1)
 
 
 class FantasyLoL(Extension):
@@ -55,24 +67,95 @@ class FantasyLoL(Extension):
     async def fantasy(self, ctx: SlashContext):
         pass
 
-    @fantasy.subcommand("status", sub_cmd_description="Vérifie le socle Fantasy LoL")
+    @fantasy.subcommand("status", sub_cmd_description="Effectifs 2027, prochaines échéances et accès rapide")
     async def fantasy_status(self, ctx: SlashContext):
         await ctx.defer(ephemeral=True)
         try:
-            if not schema_is_ready():
-                return await ctx.send(
-                    "Le schéma PostgreSQL `fantasy` n'est pas encore installé.",
-                    ephemeral=True,
-                )
-            competitions = active_competitions()
+            cal = await asyncio.to_thread(get_calendar)
+            await ctx.send(calendar_text(cal, compact=True), ephemeral=True)
         except Exception as exc:
             return await self._error(ctx, exc)
 
-        await ctx.send(
-            "Fantasy LoL est initialisé. Championnats actifs : "
-            + ", ".join(competitions),
-            ephemeral=True,
-        )
+    @fantasy.subcommand("ligues", sub_cmd_description="Retrouve les numéros des Fantasy de ce serveur")
+    async def fantasy_leagues(self, ctx: SlashContext):
+        await ctx.defer(ephemeral=True)
+        try:
+            rows = await asyncio.to_thread(list_leagues, self._guild_id(ctx), int(ctx.author_id))
+        except Exception as exc:
+            return await self._error(ctx, exc)
+        lines = ["**Fantasy · Tes ligues et les inscriptions ouvertes**"]
+        for row in rows:
+            mark = "⭐ " if row.mine else ""
+            lines.append(f"{mark}`{row.id}` **{row.name[:46]}** · {STATUS_LABELS[row.status]} "
+                         f"· {row.managers}/{row.max_managers}")
+        lines.append("\n`/fantasy info` pour les détails · `/fantasy join` pour participer."
+                     if rows else "Lance la première avec `/fantasy create`.")
+        await ctx.send("\n".join(lines), ephemeral=True)
+
+    @fantasy.subcommand("calendrier", sub_cmd_description="Séries LFL, LEC et LCS et heure limite commune",
+                        options=[SlashCommandOption(name="semaines", type=OptionType.INTEGER,
+                                 description="Décalage en semaines (0 = cette semaine, 1 = la prochaine)",
+                                 min_value=0, max_value=52, required=False)])
+    async def fantasy_calendar(self, ctx: SlashContext, semaines: int = None):
+        await ctx.defer(ephemeral=True)
+        try:
+            cal = await asyncio.to_thread(get_calendar, semaines)
+            await ctx.send(calendar_text(cal), ephemeral=True)
+        except Exception as exc:
+            return await self._error(ctx, exc)
+
+    async def _lineup(self, ctx, league_id, promote=None):
+        await ctx.defer(ephemeral=True)
+        try:
+            lineup = await asyncio.to_thread(
+                get_lineup, guild_id=self._guild_id(ctx), league_id=league_id,
+                discord_user_id=int(ctx.author_id), promote=promote,
+            )
+        except Exception as exc:
+            return await self._error(ctx, exc)
+        prefix = "✅ Remplacement enregistré.\n" if promote else ""
+        await ctx.send(prefix + lineup_text(lineup), ephemeral=True)
+
+    @fantasy.subcommand("roster", sub_cmd_description="Consulte tes titulaires, ton équipe et ton banc",
+                        options=[league_option()])
+    async def fantasy_roster(self, ctx: SlashContext, league_id: int):
+        await self._lineup(ctx, league_id)
+
+    @fantasy.subcommand("remplacer", sub_cmd_description="Titularise un joueur du banc au même poste",
+                        options=[league_option(), SlashCommandOption(
+                            name="joueur", description="Joueur du banc à titulariser",
+                            type=OptionType.STRING, autocomplete=True)])
+    async def fantasy_swap(self, ctx: SlashContext, league_id: int, joueur: str):
+        await self._lineup(ctx, league_id, joueur)
+
+    @fantasy_swap.autocomplete("joueur")
+    async def bench_choices(self, ctx: interactions.AutocompleteContext):
+        try:
+            lineup = await asyncio.to_thread(
+                get_lineup, guild_id=self._guild_id(ctx), league_id=int(ctx.kwargs["league_id"]),
+                discord_user_id=int(ctx.author_id),
+            )
+            choices = [{"name": f"{e.player.handle} · {e.player.role.value} · {e.player.competition.value}",
+                        "value": e.player.handle} for e in lineup.entries
+                       if e.slot == RosterSlot.BENCH and e.player.player_id not in lineup.unavailable
+                       and ctx.input_text.casefold() in e.player.handle.casefold()]
+        except (KeyError, ValueError, TypeError):
+            choices = []
+        await ctx.send(choices)
+
+    @fantasy.subcommand("classement", sub_cmd_description="Points de saison et duels par journée",
+                        options=[league_option(), SlashCommandOption(
+                            name="journee", description="Numéro de journée (dernière par défaut)",
+                            type=OptionType.INTEGER, min_value=1, required=False)])
+    async def fantasy_ranking(self, ctx: SlashContext, league_id: int, journee: int = None):
+        await ctx.defer(ephemeral=True)
+        try:
+            board = await asyncio.to_thread(
+                standings, guild_id=self._guild_id(ctx), league_id=league_id, discord_user_id=int(ctx.author_id),
+            )
+            await ctx.send(standings_text(board, journee), ephemeral=True)
+        except Exception as exc:
+            return await self._error(ctx, exc)
 
     @fantasy.subcommand("rules", sub_cmd_description="Affiche les règles de roster")
     async def fantasy_rules(self, ctx: SlashContext):
@@ -83,7 +166,16 @@ class FantasyLoL(Extension):
             "• 3 remplaçants\n"
             "• au moins 2 championnats représentés parmi les 5 titulaires\n"
             "• LEC, LCS et LFL\n"
-            "• 2 à 8 managers par ligue",
+            "• 2 à 8 managers · 9 tours de draft en serpent\n\n"
+            "**Une seule échéance pour les trois ligues**\n"
+            "Du lundi 9 h au lundi suivant (Paris), le premier match fige toute la composition. "
+            "Un report ne rouvre jamais la semaine. Un draft terminé après la limite compte dès la suivante.\n"
+            "Les points des 5 titulaires et de l’équipe sont additionnés. "
+            "En mode normalisé, on fait d’abord la moyenne des manches de chaque poste.\n"
+            "Joueur · +2 kill, −0,5 mort, +1,5 assistance, +0,01 CS, +2/5/10 triple/quadra/penta, "
+            "+2 dès 10 kills ou 10 assistances.\n"
+            "Équipe · +2 victoire, +2 baron, +1 dragon, +1 tour, +2 premier sang, +2 victoire en moins de 30 min.\n"
+            "`/fantasy calendrier` · `/fantasy roster` · `/fantasy remplacer` · `/fantasy classement`",
             ephemeral=True,
         )
 
@@ -128,16 +220,17 @@ class FantasyLoL(Extension):
         ctx: SlashContext,
         nom: str,
         max_managers: int = 8,
-        saison: str = "Saison 1",
+        saison: str = "Saison 2027",
         scoring: str = "classic_sum",
     ):
         await ctx.defer(ephemeral=True)
         try:
-            league = create_league(
+            league = await asyncio.to_thread(
+                create_league,
                 guild_id=self._guild_id(ctx),
                 owner_discord_id=int(ctx.author_id),
                 name=nom,
-                season_name=saison or "Saison 1",
+                season_name=saison or "Saison 2027",
                 max_managers=max_managers or 8,
                 scoring_mode=scoring or "classic_sum",
             )
@@ -149,7 +242,7 @@ class FantasyLoL(Extension):
             f"ID : `{league.league_id}`\n"
             f"Saison : **{league.season_name}**\n"
             f"Managers : **1/{league.max_managers}**\n"
-            "Tu es automatiquement inscrit comme premier manager.",
+            f"Tu es inscrit. Invite les autres avec `/fantasy join league_id:{league.league_id}`.",
             ephemeral=True,
         )
 
@@ -169,7 +262,8 @@ class FantasyLoL(Extension):
     async def fantasy_join(self, ctx: SlashContext, league_id: int):
         await ctx.defer(ephemeral=True)
         try:
-            league = join_league(
+            league = await asyncio.to_thread(
+                join_league,
                 league_id=int(league_id),
                 guild_id=self._guild_id(ctx),
                 discord_user_id=int(ctx.author_id),
@@ -199,7 +293,8 @@ class FantasyLoL(Extension):
     async def fantasy_info(self, ctx: SlashContext, league_id: int):
         await ctx.defer(ephemeral=True)
         try:
-            league = get_league(
+            league = await asyncio.to_thread(
+                get_league,
                 league_id=int(league_id), guild_id=self._guild_id(ctx)
             )
         except Exception as exc:
@@ -238,7 +333,8 @@ class FantasyLoL(Extension):
     async def fantasy_draft_start(self, ctx: SlashContext, league_id: int):
         await ctx.defer(ephemeral=False)
         try:
-            board = start_draft(
+            board = await asyncio.to_thread(
+                start_draft,
                 league_id=int(league_id),
                 guild_id=self._guild_id(ctx),
                 requester_discord_id=int(ctx.author_id),
@@ -277,7 +373,7 @@ class FantasyLoL(Extension):
             ),
             SlashCommandOption(
                 name="type",
-                description="Type d'asset à drafter",
+                description="Joueur ou équipe professionnelle",
                 type=OptionType.STRING,
                 required=True,
                 choices=[
@@ -287,7 +383,8 @@ class FantasyLoL(Extension):
             ),
             SlashCommandOption(
                 name="nom",
-                description="Pseudo du joueur ou nom/abréviation de l'équipe",
+                description="Recherche par nom, championnat ou poste",
+                autocomplete=True,
                 type=OptionType.STRING,
                 required=True,
             ),
@@ -298,14 +395,16 @@ class FantasyLoL(Extension):
     ):
         await ctx.defer(ephemeral=False)
         try:
-            result = pick_asset(
+            result = await asyncio.to_thread(
+                pick_asset,
                 league_id=int(league_id),
                 guild_id=self._guild_id(ctx),
                 discord_user_id=int(ctx.author_id),
                 asset_type=type,
                 asset_name=nom,
             )
-            board = get_draft_board(
+            board = await asyncio.to_thread(
+                get_draft_board,
                 league_id=int(league_id), guild_id=self._guild_id(ctx)
             )
         except Exception as exc:
@@ -313,7 +412,7 @@ class FantasyLoL(Extension):
 
         asset_icon = "👤" if result.pick.asset_type == "player" else "🛡️"
         if result.draft_completed:
-            next_line = "\n🏁 **Draft terminé !** Les rosters initiaux ont été générés."
+            next_line = "\n🏁 **Draft terminé !** Retrouve ta composition dans `/fantasy roster`."
         elif board.next_manager is not None:
             next_line = f"\n➡️ Prochain pick : <@{board.next_manager.discord_user_id}>"
         else:
@@ -342,7 +441,8 @@ class FantasyLoL(Extension):
     async def fantasy_draft_board(self, ctx: SlashContext, league_id: int):
         await ctx.defer(ephemeral=True)
         try:
-            board = get_draft_board(
+            board = await asyncio.to_thread(
+                get_draft_board,
                 league_id=int(league_id), guild_id=self._guild_id(ctx)
             )
         except Exception as exc:
@@ -388,6 +488,16 @@ class FantasyLoL(Extension):
         if len(message) > 1950:
             message = message[:1920] + "\n… (board tronqué)"
         await ctx.send(message, ephemeral=True)
+
+
+    @fantasy_draft_pick.autocomplete("nom")
+    async def draft_choices(self, ctx: interactions.AutocompleteContext):
+        try:
+            choices = await asyncio.to_thread(available_assets, int(ctx.kwargs["league_id"]),
+                                              self._guild_id(ctx), ctx.kwargs["type"], ctx.input_text)
+        except (KeyError, ValueError, TypeError):
+            choices = []
+        await ctx.send(choices)
 
 
 def setup(bot):

@@ -144,7 +144,7 @@ def create_league(
     guild_id: int,
     owner_discord_id: int,
     name: str,
-    season_name: str = "Saison 1",
+    season_name: str = "Saison 2027",
     max_managers: int = 8,
     scoring_mode: str = "classic_sum",
 ) -> LeagueView:
@@ -264,6 +264,29 @@ def get_league(*, league_id: int, guild_id: int) -> LeagueView:
         )
 
 
+def check_draft_pool(connection: Connection, managers: int) -> None:
+    counts = connection.execute(text("""
+        WITH pool AS (
+            SELECT t.id, t.competition_code, p.role,
+                   count(*) OVER (PARTITION BY p.role) AS role_count
+            FROM fantasy.pro_team t
+            JOIN fantasy.pro_player_team_history h ON h.team_id=t.id AND h.valid_until IS NULL
+            JOIN fantasy.pro_player p ON p.id=h.player_id AND p.active
+            WHERE t.active
+        )
+        SELECT count(DISTINCT id) AS teams, count(*) AS players,
+               count(DISTINCT competition_code) AS leagues,
+               min(role_count) AS smallest_role, count(DISTINCT role) AS roles
+        FROM pool
+    """)).one()
+    if (counts.teams < managers or counts.players < 8 * managers or counts.leagues < 3
+            or counts.roles < 5 or counts.smallest_role < managers):
+        raise FantasyServiceError(
+            "Effectifs LFL, LEC et LCS incomplets. Les inscriptions restent ouvertes. "
+            "Consulte `/fantasy status` pour suivre la synchronisation."
+        )
+
+
 def start_draft(
     *, league_id: int, guild_id: int, requester_discord_id: int
 ) -> DraftBoardView:
@@ -281,6 +304,7 @@ def start_draft(
         if len(managers) > int(league.max_managers):
             raise FantasyServiceError("La Fantasy contient trop de managers.")
 
+        check_draft_pool(connection, len(managers))
         shuffled = list(managers)
         SystemRandom().shuffle(shuffled)
         for draft_position, manager in enumerate(shuffled, start=1):
@@ -351,7 +375,7 @@ def _resolve_player(connection: Connection, asset_name: str):
                 LIMIT 1
             ) current_team ON TRUE
             JOIN fantasy.pro_team team ON team.id = current_team.team_id
-            WHERE p.active = TRUE
+            WHERE p.active = TRUE AND team.active = TRUE
               AND LOWER(p.handle) = LOWER(:asset_name)
             """
         ),
@@ -397,8 +421,8 @@ def _manager_pick_assets(connection: Connection, draft_id: int, manager_id: int)
                 dp.overall_pick,
                 dp.player_id,
                 dp.team_id,
-                p.role,
-                player_team.competition_code AS player_competition,
+                coalesce(dp.draft_role, p.role) AS role,
+                coalesce(dp.draft_competition, player_team.competition_code) AS player_competition,
                 drafted_team.competition_code AS team_competition
             FROM fantasy.draft_pick dp
             LEFT JOIN fantasy.pro_player p ON p.id = dp.player_id
@@ -494,8 +518,8 @@ def _materialize_rosters(connection: Connection, season_id: int, draft_id: int) 
                     dp.overall_pick,
                     p.id AS player_id,
                     p.handle,
-                    p.role,
-                    player_team.competition_code AS player_competition,
+                    coalesce(dp.draft_role, p.role) AS role,
+                    coalesce(dp.draft_competition, player_team.competition_code) AS player_competition,
                     team.id AS team_id,
                     team.name AS team_name,
                     team.competition_code AS team_competition
@@ -706,9 +730,11 @@ def pick_asset(
                 text(
                     """
                     INSERT INTO fantasy.draft_pick
-                        (draft_id, overall_pick, round_number, manager_id, player_id, team_id)
+                        (draft_id, overall_pick, round_number, manager_id, player_id, team_id,
+                         draft_role, draft_competition)
                     VALUES
-                        (:draft_id, :overall_pick, :round_number, :manager_id, :player_id, :team_id)
+                        (:draft_id, :overall_pick, :round_number, :manager_id, :player_id, :team_id,
+                         :role, :competition)
                     """
                 ),
                 {
@@ -716,6 +742,8 @@ def pick_asset(
                     "overall_pick": overall_pick,
                     "round_number": round_number,
                     "manager_id": expected_manager_id,
+                    "role": candidate_role,
+                    "competition": competition,
                     "player_id": player_id,
                     "team_id": team_id,
                 },
@@ -728,7 +756,7 @@ def pick_asset(
                     text(
                         """
                         UPDATE fantasy.draft
-                        SET status = 'completed', completed_at = NOW()
+                        SET status = 'completed', completed_at = clock_timestamp()
                         WHERE id = :draft_id
                         """
                     ),
@@ -742,7 +770,7 @@ def pick_asset(
                     text(
                         """
                         UPDATE fantasy.season
-                        SET starts_at = COALESCE(starts_at, NOW())
+                        SET starts_at = COALESCE(starts_at, clock_timestamp())
                         WHERE id = :season_id
                         """
                     ),
@@ -763,6 +791,47 @@ def pick_asset(
         ) from exc
 
     return PickResult(pick=pick_view, draft_completed=draft_completed)
+
+
+def list_leagues(guild_id, user):
+    with get_engine().connect() as conn:
+        return conn.execute(text("""
+            SELECT l.id,l.name,l.status,l.max_managers,count(m.id) AS managers,
+                   bool_or(m.discord_user_id=:user) AS mine
+            FROM fantasy.league l JOIN fantasy.manager m ON m.league_id=l.id
+            WHERE l.guild_id=:guild AND l.status IN ('registration','draft','active')
+            GROUP BY l.id
+            HAVING bool_or(m.discord_user_id=:user) OR l.status='registration'
+            ORDER BY mine DESC,l.id DESC LIMIT 16
+        """), dict(guild=guild_id, user=user)).all()
+
+
+def available_assets(league_id, guild_id, asset_type, search):
+    with get_engine().connect() as conn:
+        league = _league_row(conn, league_id, guild_id)
+        if league.status != "draft":
+            return []
+        season = _current_season_row(conn, league_id)
+        rows = conn.execute(text("""
+            WITH picks AS (
+                SELECT player_id, team_id FROM fantasy.draft_pick dp
+                JOIN fantasy.draft d ON dp.draft_id=d.id WHERE d.season_id=:season
+            ), pool AS (
+                SELECT p.handle AS name, p.role || ' · ' || t.name AS detail, t.competition_code
+                FROM fantasy.pro_player p
+                JOIN fantasy.pro_player_team_history h ON h.player_id=p.id AND h.valid_until IS NULL
+                JOIN fantasy.pro_team t ON h.team_id=t.id AND t.active
+                WHERE :kind='player' AND p.active AND NOT EXISTS (SELECT 1 FROM picks WHERE player_id=p.id)
+                UNION ALL
+                SELECT t.name, coalesce(t.short_name,'Équipe'), t.competition_code
+                FROM fantasy.pro_team t
+                WHERE :kind='team' AND t.active AND NOT EXISTS (SELECT 1 FROM picks WHERE team_id=t.id)
+            )
+            SELECT * FROM pool WHERE position(lower(:search) in lower(name||' '||detail||' '||competition_code))>0
+            ORDER BY position(lower(:search) in lower(name))=1 DESC, name LIMIT 25
+        """), dict(kind=asset_type, season=season.id, search=search))
+        return [{"name": f"{r.name} · {r.detail} · {r.competition_code}"[:100], "value": r.name}
+                for r in rows if len(r.name) <= 100]
 
 
 def get_draft_board(*, league_id: int, guild_id: int) -> DraftBoardView:

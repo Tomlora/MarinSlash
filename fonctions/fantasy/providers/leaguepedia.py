@@ -6,6 +6,7 @@ from typing import Iterable, Sequence
 
 import aiohttp
 
+from ..locks import YEAR
 from ..models import Competition, PlayerRole
 from .base import PlayerProvider, ProviderPlayer, ProviderTeam
 
@@ -14,7 +15,7 @@ LEAGUEPEDIA_API = "https://lol.fandom.com/api.php"
 
 LEAGUE_NAMES = {
     Competition.LEC: "LoL EMEA Championship",
-    Competition.LCS: "League Championship Series",
+    Competition.LCS: "League of Legends Championship Series",
     Competition.LFL: "La Ligue Française",
 }
 
@@ -30,14 +31,41 @@ ROLE_MAP = {
     "support": PlayerRole.SUPPORT,
 }
 
-# The three target leagues all have more than six teams. Requiring six teams
-# before treating a tournament roster as a complete split prevents an
-# incompletely populated upcoming page from becoming the source of truth.
-MIN_TEAMS_FOR_SOURCE_TOURNAMENT = 6
+# Les places LFL issues des qualifications peuvent être renseignées tardivement.
+TEAM_COUNTS = {Competition.LEC: 10, Competition.LCS: 8, Competition.LFL: 16}
 
 
 class LeaguepediaProviderError(RuntimeError):
     pass
+
+
+async def request_json(params: dict, timeout_seconds: int = 30) -> dict:
+    timeout = aiohttp.ClientTimeout(total=timeout_seconds)
+    headers = {"User-Agent": "MarinSlash-Fantasy/2027 (https://github.com/Tomlora/MarinSlash)"}
+    try:
+        async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
+            async with session.get(LEAGUEPEDIA_API, params=params, raise_for_status=True) as response:
+                payload = await response.json(content_type=None)
+    except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+        raise LeaguepediaProviderError(f"Leaguepedia indisponible ({type(exc).__name__}).") from exc
+    if not isinstance(payload, dict) or "error" in payload:
+        raise LeaguepediaProviderError("Requête Leaguepedia refusée. Nouvel essai automatique.")
+    return payload
+
+
+async def cargo(params: dict, timeout_seconds: int = 30) -> list[dict]:
+    rows = []
+    for offset in range(0, 5000, 500):
+        payload = await request_json({
+            "action": "cargoquery", "format": "json", **params, "limit": 500, "offset": offset,
+        }, timeout_seconds)
+        page = payload.get("cargoquery")
+        if not isinstance(page, list) or any(not isinstance(i.get("title"), dict) for i in page):
+            raise LeaguepediaProviderError("Réponse Cargo incomplète.")
+        rows.extend(page)
+        if len(page) < 500:
+            return rows
+    raise LeaguepediaProviderError("Réponse Cargo tronquée.")
 
 
 class LeaguepediaPlayerProvider(PlayerProvider):
@@ -48,8 +76,7 @@ class LeaguepediaPlayerProvider(PlayerProvider):
     split, while Players.Team and Players.Role provide the player's current
     team and current primary role.
 
-    One provider instance performs at most one HTTP request. ``fetch_teams``
-    and ``fetch_players`` share the same parsed snapshot.
+    ``fetch_teams`` and ``fetch_players`` share the same parsed snapshot.
     """
 
     def __init__(self, *, timeout_seconds: int = 30):
@@ -88,7 +115,7 @@ class LeaguepediaPlayerProvider(PlayerProvider):
             "'" + LEAGUE_NAMES[competition].replace("'", "''") + "'"
             for competition in requested
         )
-        year = datetime.now(timezone.utc).year
+        year = YEAR
 
         params = {
             "action": "cargoquery",
@@ -103,7 +130,8 @@ class LeaguepediaPlayerProvider(PlayerProvider):
             ),
             "where": (
                 f"Tor.League IN ({league_values}) "
-                f"AND Tor.DateStart >= '{year}-01-01' "
+                f"AND Tor.Year = '{year}' AND Tor.DateStart >= '{year}-01-01' "
+                "AND Tor.IsQualifier = 0 "
                 "AND Tor.Name NOT LIKE '%Playoff%' "
                 "AND Tor.Name NOT LIKE '%Promotion%' "
                 "AND P.Role IN ('Top','Jungle','Mid','Bot','Support')"
@@ -113,44 +141,9 @@ class LeaguepediaPlayerProvider(PlayerProvider):
                 "TR.Team=P.Team,"
                 "P.Team=Tm.OverviewPage"
             ),
-            "order_by": "Tor.DateStart DESC",
-            "limit": "1000",
+            "order_by": "Tor.DateStart DESC,Tor.Name,P.OverviewPage",
         }
-
-        timeout = aiohttp.ClientTimeout(total=self.timeout_seconds)
-        headers = {
-            "User-Agent": "MarinSlash-Fantasy/1.0 (Leaguepedia roster sync)"
-        }
-        try:
-            async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-                async with session.get(LEAGUEPEDIA_API, params=params) as response:
-                    if response.status == 429:
-                        raise LeaguepediaProviderError(
-                            "Leaguepedia/Fandom refuse temporairement la requête (rate limit)."
-                        )
-                    if response.status >= 400:
-                        raise LeaguepediaProviderError(
-                            f"Leaguepedia a répondu HTTP {response.status}."
-                        )
-                    payload = await response.json(content_type=None)
-        except aiohttp.ClientError as exc:
-            raise LeaguepediaProviderError(
-                f"Impossible de joindre Leaguepedia : {type(exc).__name__}."
-            ) from exc
-
-        if not isinstance(payload, dict):
-            raise LeaguepediaProviderError("Réponse Leaguepedia invalide.")
-        if "error" in payload:
-            error = payload.get("error") or {}
-            code = error.get("code", "unknown")
-            info = error.get("info", "")
-            raise LeaguepediaProviderError(
-                f"Leaguepedia a refusé la requête ({code}) : {info}".strip()
-            )
-
-        raw_rows = payload.get("cargoquery")
-        if not isinstance(raw_rows, list):
-            raise LeaguepediaProviderError("Leaguepedia n'a retourné aucun résultat Cargo.")
+        raw_rows = await cargo(params, self.timeout_seconds)
 
         teams, players = self._parse_rows(raw_rows, requested)
         self._cached_competitions = requested
@@ -193,11 +186,13 @@ class LeaguepediaPlayerProvider(PlayerProvider):
                 key
                 for key in grouped
                 if key[0] == competition
-                and len(tournament_teams[key]) >= MIN_TEAMS_FOR_SOURCE_TOURNAMENT
+                and len(tournament_teams[key]) >= TEAM_COUNTS[competition]
             ]
             if not candidates:
                 continue
-            selected_keys[competition] = max(candidates, key=lambda key: key[1])
+            today = datetime.now(timezone.utc).date().isoformat()
+            started = [key for key in candidates if key[1] <= today]
+            selected_keys[competition] = max(started) if started else min(candidates)
 
         teams: dict[tuple[Competition, str], ProviderTeam] = {}
         players: dict[str, ProviderPlayer] = {}

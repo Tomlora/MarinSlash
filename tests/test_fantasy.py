@@ -1,0 +1,141 @@
+import asyncio
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import interactions
+import pytest
+
+from fonctions.fantasy import automation
+from fonctions.fantasy.calendar import Calendar
+from fonctions.fantasy.display import calendar_text, deadline_text
+from fonctions.fantasy.lineups import substitute
+from fonctions.fantasy.locks import ScheduledMatch, locked_competitions, week_bounds
+from fonctions.fantasy.models import Competition, PlayerAsset, PlayerRole, TeamAsset
+from fonctions.fantasy.providers.leaguepedia import LEAGUE_NAMES, LeaguepediaProviderError
+from fonctions.fantasy.providers.season import parse_game, parse_schedule
+from fonctions.fantasy.roster import choose_initial_roster
+from fonctions.fantasy.service import FantasyServiceError
+from fonctions.fantasy.standings import aggregate
+from fonctions.fantasy.sync import FantasySyncError, _validate_snapshot
+
+UTC = timezone.utc
+WED = datetime(2027, 1, 27, 17, tzinfo=UTC)
+
+
+def test_one_deadline_for_all_leagues_even_after_midnight_in_paris():
+    matches = [
+        ScheduledMatch(Competition.LEC, WED - timedelta(days=1), "cancelled"),
+        ScheduledMatch(Competition.LFL, WED),
+        ScheduledMatch(Competition.LCS, WED + timedelta(days=4)),
+    ]
+    assert not locked_competitions(matches, WED - timedelta(microseconds=1))
+    assert locked_competitions(matches, WED) == set(Competition)
+    monday = datetime(2027, 2, 1, 7, 59, tzinfo=UTC)
+    assert locked_competitions(matches, monday) == set(Competition)
+    assert not locked_competitions(matches, monday + timedelta(minutes=1))
+    assert locked_competitions([replace(matches[1], status="live")], WED - timedelta(minutes=1))
+    with pytest.raises(ValueError):
+        locked_competitions([ScheduledMatch(Competition.LEC, WED.replace(tzinfo=None))], WED)
+
+
+@pytest.mark.parametrize("month,day,hours", [(3, 28, 167), (10, 31, 169)])
+def test_paris_dst(month, day, hours):
+    start, end = week_bounds(datetime(2027, month, day, tzinfo=UTC))
+    assert end - start == timedelta(hours=hours)
+
+
+def test_schedule_filters_qualifiers_no_time_and_old_year():
+    row = dict(Name="LCS 2027 Lock-In", League="League of Legends Championship Series",
+               StartUTC="2027-01-23 23:00:00", HasTime="1", IsQualifier="0", MatchId="a",
+               Team1Score="2", Team2Score="1", BestOf="3", Winner="1")
+    rows = [row, dict(row, HasTime="0"), dict(row, IsQualifier="1"),
+            dict(row, StartUTC="2026-02-01 10:00:00"), dict(row, Name="LCS 2027 Promotion")]
+    result, = parse_schedule([{"title": r} for r in rows])
+    assert result.competition == Competition.LCS and result.status == "completed"
+    assert result.games_expected == result.best_of == 3
+    assert result.scheduled_at_utc.tzinfo == UTC
+    with pytest.raises(LeaguepediaProviderError):
+        parse_schedule([{"title": row}] * 2)
+    assert LEAGUE_NAMES[Competition.LCS] == row["League"]
+    with pytest.raises(FantasySyncError):
+        _validate_snapshot([], [])
+
+
+def test_bench_must_preserve_second_competition():
+    roles = list(PlayerRole) + [PlayerRole.TOP, PlayerRole.MID, PlayerRole.JUNGLE]
+    players = [PlayerAsset(i, str(i), r, Competition.LCS if i == 0 else Competition.LEC)
+               for i, r in enumerate(roles)]
+    entries = choose_initial_roster(players, TeamAsset(1, "X", Competition.LFL))
+    with pytest.raises(FantasyServiceError, match="deux championnats"):
+        substitute(entries, "5")
+    with pytest.raises(FantasyServiceError, match="banc"):
+        substitute(entries, "1")
+    result, old, new = substitute(entries, "6")
+    assert old.role == new.role == PlayerRole.MID and result != entries
+
+
+def test_v5_full_stats_distinct_champions_per_side():
+    rows, participants, teams = [], [], []
+    for side in (1, 2):
+        objectives = {obj: {"kills": side, "first": side == 1}
+                      for obj in ["tower", "baron", "dragon", "champion"]}
+        teams.append(dict(teamId=side*100, win=side == 1, objectives=objectives))
+        for i in range(5):
+            rows.append(dict(GameId="abc", MatchId="series", Num="1", Team1="a", Team2="b",
+                             Player=f"p{side}{i}", Side=str(side), Role="Top", Champion=f"C {i}"))
+            participants.append(dict(teamId=side*100, championName=f"C{i}", kills=11, deaths=3,
+                                     assists=5, totalMinionsKilled=123, neutralMinionsKilled=2,
+                                     tripleKills=2, quadraKills=1, pentaKills=0))
+    data = dict(endOfGameResult="GameComplete", gameDuration=1700, gameStartTimestamp=0,
+                gameEndTimestamp=1700000, teams=teams, participants=participants[::-1])
+    game = parse_game(rows, data, Competition.LFL)
+    assert game.player_stats[0].player_external_id == "p24"
+    assert game.player_stats[0].cs == 125 and game.player_stats[0].quadra_kills == 1
+    assert game.team_stats[0].first_blood and game.duration_seconds == 1700
+    with pytest.raises(ValueError):
+        parse_game(rows[:-1], data, Competition.LFL)
+
+
+def test_aggregation_preserves_point_values():
+    slots = {"TOP": [5, 10, 15], "TEAM": [7], "ADC": [-2, 0]}
+    assert aggregate(slots, "classic_sum") == 35
+    assert aggregate(slots, "normalized") == 16
+
+
+def test_refresh_isolates_failed_schedule(monkeypatch):
+    done = []
+    async def run(kind):
+        if kind == "schedule":
+            raise LeaguepediaProviderError("indisponible")
+        return "ok"
+
+    monkeypatch.setattr(automation, "prepare_season", lambda: None)
+    monkeypatch.setattr(automation, "claim", lambda *args: 1)
+    monkeypatch.setattr(automation, "finish", lambda k, t, e: done.append((k, e)))
+    monkeypatch.setattr(automation, "run_job", run)
+    asyncio.run(automation.refresh())
+    assert done == [("schedule", "indisponible"), ("results", None), ("pool", None)]
+
+
+def test_discord_commands_and_calendar(monkeypatch):
+    import cogs.fantasy_lol as cog
+    import cogs.fantasy_admin as admin
+    bot = interactions.Client()
+    cog.setup(bot)
+    admin.setup(bot)
+    assert {"fantasy remplacer", "fantasy calendrier", "fantasy classement", "fantasy roster"} <= {
+        c.resolved_name for c in bot.application_commands}
+    cal = Calendar(WED, *week_bounds(WED), None, None, (), {}, None)
+    assert "suspendus" in deadline_text(cal)
+    assert "Aucun horaire" in deadline_text(replace(cal, now=cal.start-timedelta(days=1)))
+    assert "figée" in deadline_text(replace(cal, deadline=WED))
+    context = SimpleNamespace(defer=AsyncMock(), send=AsyncMock())
+    monkeypatch.setattr(cog, "get_calendar", lambda: cal)
+    asyncio.run(cog.FantasyLoL.fantasy_status.callback(context))
+    context.send.assert_awaited_once_with(calendar_text(cal, compact=True), ephemeral=True)
+    matches = tuple(SimpleNamespace(competition_code=c.value, scheduled_at_utc=cal.start+timedelta(days=i),
+                                   status="scheduled", team1_label="A"*60, team2_label="B"*60, games=0,
+                                   best_of=3) for c in Competition for i in range(7))
+    assert len(calendar_text(replace(cal, matches=matches, refreshed=WED, deadline=WED))) <= 2000

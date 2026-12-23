@@ -1,0 +1,151 @@
+"""Persist the published calendar and keep a conservative deadline per Fantasy week."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import text
+
+from .database import transaction
+from .locks import LOCKABLE_STATUSES, YEAR, week_bounds
+from .models import Competition
+from .providers.base import ProviderMatch
+from .sync import FantasySyncError
+
+
+START = datetime(YEAR, 1, 1, tzinfo=timezone.utc)
+END = datetime(YEAR + 1, 1, 1, tzinfo=timezone.utc)
+
+
+def advance_deadline(connection, at, cutoff):
+    start, end = week_bounds(at)
+    connection.execute(text("""
+        INSERT INTO fantasy.play_week AS w (starts_at, ends_at, locks_at)
+        VALUES (:start, :end, :cutoff)
+        ON CONFLICT (starts_at) DO UPDATE SET locks_at=EXCLUDED.locks_at
+        WHERE w.locks_at > EXCLUDED.locks_at
+    """), dict(start=start, end=end, cutoff=max(start, cutoff)))
+
+
+def store_schedule(matches: list[ProviderMatch]) -> int:
+    if not matches or len({m.external_id for m in matches}) != len(matches):
+        raise FantasySyncError("Calendrier absent ou incohérent, derniers horaires conservés.")
+    with transaction() as conn:
+        conn.execute(text("SELECT pg_advisory_xact_lock(20270117)"))
+        now = conn.execute(text("SELECT clock_timestamp()")).scalar_one()
+        deadlines = {}
+        rows = []
+        for m in matches:
+            at = m.scheduled_at_utc
+            if at.tzinfo is None or not START <= at < END or not m.external_id:
+                raise FantasySyncError("Date ou identifiant de série invalide.")
+            if m.status in LOCKABLE_STATUSES:
+                start, _ = week_bounds(at)
+                cutoff = min(at, now) if m.status in {"live", "completed"} else at
+                deadlines[start] = min(deadlines.get(start, at), cutoff)
+            rows.append(dict(key=m.external_id, code=m.competition.value, name=m.tournament,
+                             at=at, t1=m.team1_external_id, t2=m.team2_external_id,
+                             status=m.status, bo=m.best_of, games=m.games_expected))
+        for start, cutoff in sorted(deadlines.items()):
+            advance_deadline(conn, start, cutoff)
+        # A partial response never removes matches or pushes back a deadline.
+        conn.execute(text("""
+            INSERT INTO fantasy.match_schedule AS old
+                (external_id, competition_code, tournament, scheduled_at_utc, team1_label,
+                 team2_label, status, best_of, games_expected, updated_at)
+            VALUES (:key, :code, :name, :at, :t1, :t2, :status, :bo, :games, now())
+            ON CONFLICT (external_id) DO UPDATE SET
+                tournament=EXCLUDED.tournament,
+                scheduled_at_utc=CASE WHEN old.status='completed' OR EXISTS (
+                    SELECT 1 FROM fantasy.game WHERE schedule_id=old.id
+                ) THEN least(old.scheduled_at_utc, EXCLUDED.scheduled_at_utc)
+                  ELSE EXCLUDED.scheduled_at_utc END,
+                team1_label=EXCLUDED.team1_label, team2_label=EXCLUDED.team2_label,
+                status=EXCLUDED.status, best_of=EXCLUDED.best_of,
+                games_expected=EXCLUDED.games_expected, updated_at=now()
+            WHERE old.competition_code=EXCLUDED.competition_code
+              AND (old.status <> 'completed' OR EXCLUDED.status IN ('completed','cancelled'))
+              AND (old.scheduled_at_utc,old.team1_label,old.team2_label,old.status,
+                   old.best_of,old.games_expected,old.tournament) IS DISTINCT FROM
+                  (EXCLUDED.scheduled_at_utc,EXCLUDED.team1_label,EXCLUDED.team2_label,
+                   EXCLUDED.status,EXCLUDED.best_of,EXCLUDED.games_expected,EXCLUDED.tournament)
+        """), rows)
+    return len(matches)
+
+
+@dataclass(frozen=True)
+class Calendar:
+    now: datetime
+    start: datetime
+    end: datetime
+    deadline: datetime | None
+    refreshed: datetime | None
+    matches: tuple
+    pool: dict
+    next_lock: datetime | None
+    pool_notice: str | None = None
+
+    @property
+    def locked(self):
+        return self.deadline is not None and self.now >= self.deadline
+
+    @property
+    def stale(self):
+        return not self.refreshed or self.now - self.refreshed > timedelta(hours=2)
+
+
+def read_calendar(conn, *, offset=0, for_update=False) -> Calendar:
+    if for_update:
+        conn.execute(text("SELECT pg_advisory_xact_lock_shared(20270117)"))
+    now = conn.execute(text("SELECT clock_timestamp()")).scalar_one()
+    start, end = week_bounds(now)
+    if offset:
+        start, end = week_bounds(end + timedelta(days=(offset - 1) * 7, hours=12))
+    deadline = conn.execute(text("""
+        SELECT locks_at FROM fantasy.play_week WHERE starts_at=:start
+    """), {"start": start}).scalar()
+    refreshed = conn.execute(text("""
+        SELECT last_success_at FROM fantasy.sync_job WHERE kind='schedule' AND source='leaguepedia-2027'
+    """)).scalar()
+    matches = conn.execute(text("""
+        SELECT competition_code, scheduled_at_utc, team1_label, team2_label, best_of, status,
+               games_expected, (SELECT count(*) FROM fantasy.game g WHERE g.schedule_id=m.id) AS games
+        FROM fantasy.match_schedule m
+        WHERE scheduled_at_utc >= :start AND scheduled_at_utc < :end
+          AND status IN ('scheduled','live','completed')
+        ORDER BY scheduled_at_utc, external_id
+    """), {"start": start, "end": end}).all()
+    pool = dict(conn.execute(text("""
+        SELECT competition_code,count(*) FROM fantasy.pro_team WHERE active GROUP BY competition_code
+    """)).all())
+    next_lock = conn.execute(text("""
+        SELECT min(locks_at) FROM fantasy.play_week WHERE starts_at>=:end
+    """), {"end": end}).scalar()
+    notice = conn.execute(text("""
+        SELECT last_error FROM fantasy.sync_job WHERE kind='pool' AND source='leaguepedia-2027'
+    """)).scalar()
+    return Calendar(now, start, end, deadline, refreshed, tuple(matches), pool, next_lock, notice)
+
+
+def get_calendar(offset=None) -> Calendar:
+    with transaction() as conn:
+        current = read_calendar(conn, offset=offset or 0)
+        if offset is None and not current.matches and current.next_lock:
+            next_start, _ = week_bounds(current.next_lock)
+            weeks = round((next_start - current.start) / timedelta(days=7))
+            return read_calendar(conn, offset=weeks)
+        return current
+
+
+def pending_series() -> dict[str, Competition]:
+    with transaction() as conn:
+        rows = conn.execute(text("""
+            SELECT m.external_id, m.competition_code
+            FROM fantasy.match_schedule m
+            WHERE scheduled_at_utc >= :start AND scheduled_at_utc < :end
+              AND scheduled_at_utc <= now() AND status IN ('live','completed')
+              AND (games_expected IS NULL OR games_expected >
+                  (SELECT count(*) FROM fantasy.game g WHERE g.schedule_id=m.id))
+            ORDER BY checked_at NULLS FIRST, scheduled_at_utc DESC, m.id LIMIT 5
+        """), {"start": START, "end": END})
+        return {r.external_id: Competition(r.competition_code) for r in rows}

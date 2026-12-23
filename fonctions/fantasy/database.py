@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from contextlib import contextmanager
 from functools import lru_cache
+from pathlib import Path
 from typing import Iterator
 
 from sqlalchemy import Engine, create_engine, text
@@ -11,6 +12,14 @@ from sqlalchemy.engine import Connection
 
 REQUIRED_SCHEMA_COLUMNS = {
     "competition": {"code", "display_name", "timezone", "active"},
+    "play_week": {"starts_at", "ends_at", "locks_at"},
+    "match_schedule": {"id", "external_id", "competition_code", "scheduled_at_utc", "status",
+                       "tournament", "best_of", "games_expected", "checked_at", "team1_label", "team2_label"},
+    "sync_job": {"kind", "last_attempt_at", "last_success_at", "last_error", "source"},
+    "game": {"id", "schedule_id", "external_game_id", "started_at", "duration_seconds", "source"},
+    "player_game_stats": {"game_id", "player_id", "team_id", "kills", "deaths", "assists",
+                          "cs", "triple_kills", "quadra_kills", "penta_kills"},
+    "team_game_stats": {"game_id", "team_id", "won", "barons", "dragons", "towers", "first_blood"},
     "league": {
         "id",
         "guild_id",
@@ -36,6 +45,8 @@ REQUIRED_SCHEMA_COLUMNS = {
         "id",
         "draft_id",
         "overall_pick",
+        "draft_role",
+        "draft_competition",
         "round_number",
         "manager_id",
         "player_id",
@@ -79,6 +90,16 @@ def get_engine() -> Engine:
 def transaction() -> Iterator[Connection]:
     with get_engine().begin() as connection:
         yield connection
+
+
+def prepare_season() -> None:
+    """Install the additive migration once, even with multiple bot workers."""
+    with transaction() as connection:
+        connection.execute(text("SELECT pg_advisory_xact_lock(20270115)"))
+        if connection.execute(text("SELECT to_regclass('fantasy.play_week')")).scalar():
+            return
+        connection.execute(text("SET LOCAL lock_timeout = '5s'"))
+        connection.exec_driver_sql(Path(__file__).with_name("season_2027.sql").read_text(encoding="utf-8"))
 
 
 def schema_is_ready() -> bool:
