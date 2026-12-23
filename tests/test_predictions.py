@@ -57,6 +57,7 @@ def modules(_modules, monkeypatch):
 def test_disabled_by_default_starts_no_task(_modules):
     cog, _ = _modules
     assert cog.PREDICTIONS_ENABLED is False
+    assert not hasattr(cog.predict.predict_probability_direct, "callback")
     task = types.SimpleNamespace(start=Mock())
     asyncio.run(cog.predict.on_startup.callback(types.SimpleNamespace(update_predict=task)))
     task.start.assert_not_called()
@@ -81,7 +82,7 @@ def test_disabled_direct_command_explains_without_http(_modules, monkeypatch):
     session_factory = Mock(side_effect=AssertionError('HTTP session forbidden'))
     monkeypatch.setattr(cog.aiohttp, 'ClientSession', session_factory)
     ctx = types.SimpleNamespace(defer=AsyncMock(), send=AsyncMock())
-    asyncio.run(cog.predict.predict_probability_direct.callback(None, ctx, 'name', 'EUW'))
+    asyncio.run(cog.predict.predict_probability_direct(None, ctx, 'name', 'EUW'))
     ctx.send.assert_awaited_once_with(cog.PREDICTIONS_DISABLED_MESSAGE, ephemeral=True)
     ctx.defer.assert_not_awaited()
     session_factory.assert_not_called()
@@ -269,7 +270,7 @@ def test_direct_no_game_closes_session(modules, monkeypatch):
     monkeypatch.setattr(cog.aiohttp, 'ClientSession', Mock(return_value=session))
     cog.get_current_match_prediction = AsyncMock(return_value=('Aucun', 'Aucun'))
     ctx = types.SimpleNamespace(defer=AsyncMock(), send=AsyncMock())
-    asyncio.run(cog.predict.predict_probability_direct.callback(None, ctx, 'name', 'EUW'))
+    asyncio.run(cog.predict.predict_probability_direct(None, ctx, 'name', 'EUW'))
     assert session.closed
     ctx.send.assert_awaited_once_with('Pas de game en cours')
 

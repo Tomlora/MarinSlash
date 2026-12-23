@@ -482,23 +482,6 @@ class predict(Extension):
                 else:
                     pending.add(account)
 
-    @slash_command(name='predict_victory_en_cours',
-                                    description='Predit le resultat de la game',
-                                    options=[
-                                        SlashCommandOption(
-                                            name='summonername',
-                                            description='SummonerName',
-                                            type=interactions.OptionType.STRING,
-                                            required=True),
-                                        SlashCommandOption(
-                                            name='tagline',
-                                            description='tag',
-                                            type=interactions.OptionType.STRING,
-                                            required=True
-                                        )])
-
-
-
     async def predict_probability_direct(self,
                           ctx: SlashContext,
                           summonername: str,
@@ -548,6 +531,19 @@ class predict(Extension):
             await ctx.send('Erreur')
 
 
+
+    # Ne pas publier de commande Discord tant que le moteur est en pause.
+    if PREDICTIONS_ENABLED:
+        predict_probability_direct = slash_command(
+            name="predict_victory_en_cours",
+            description="Prédire le résultat de la partie en cours",
+            options=[
+                SlashCommandOption(name="summonername", description="Nom Riot",
+                                   type=interactions.OptionType.STRING, required=True),
+                SlashCommandOption(name="tagline", description="Tag Riot",
+                                   type=interactions.OptionType.STRING, required=True),
+            ],
+        )(predict_probability_direct)
 
     async def predict_probability_auto(self,
                                        session : aiohttp.ClientSession,

@@ -1,0 +1,26 @@
+name: Tests des commandes Discord
+
+on:
+  pull_request:
+    paths:
+      - "cogs/*.py"
+      - "fonctions/gank_match.py"
+      - "img/djingo.gif"
+      - "img/meme_oie.png"
+      - "tests/test_discord_commands.py"
+      - ".github/workflows/test-discord-commands.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  offline-commands:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install pytest pandas Pillow discord-py-interactions==5.13.2
+      - run: python -m pytest -q tests/test_discord_commands.py

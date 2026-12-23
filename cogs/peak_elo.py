@@ -46,108 +46,53 @@ class PeakElo(Extension):
 
     @slash_command(
         name="lol_peak_elo",
-        description="Affiche les meilleurs Elo SoloQ atteints par les comptes suivis",
-    )
-    async def lol_peak_elo(self, ctx: SlashContext):
-        pass
-
-    @lol_peak_elo.subcommand(
-        "global",
-        sub_cmd_description="Classement des meilleurs Elo historiques atteints",
-    )
-    async def peak_elo_global(self, ctx: SlashContext):
-        await ctx.defer(ephemeral=False)
-
-        if ctx.guild_id is None:
-            return await ctx.send(":x: Cette commande doit être utilisée sur un serveur Discord.")
-
-        df = lire_bdd_perso(
-            f"""
-            SELECT
-                riot_id,
-                riot_tagline,
-                peak_tier,
-                peak_rank,
-                peak_lp,
-                peak_season AS season,
-                peak_datetime
-            FROM public.v_peak_elo
-            WHERE server_id = :server_id
-              AND peak_tier IS NOT NULL
-            ORDER BY
-                {TIER_ORDER_SQL} DESC,
-                {DIVISION_ORDER_SQL} DESC,
-                peak_lp DESC,
-                riot_id ASC
-            """,
-            params={"server_id": int(ctx.guild_id)},
-            index_col=None,
-        ).T
-
-        await self._send_leaderboard(
-            ctx=ctx,
-            df=df,
-            title="Peak Elo SoloQ - Historique",
-            description="Meilleur rang SoloQ atteint par chaque compte suivi sur l'ensemble des saisons.",
-            show_season=True,
-        )
-
-    @lol_peak_elo.subcommand(
-        "saison",
-        sub_cmd_description="Classement des meilleurs Elo atteints sur une saison",
+        description="Classement des meilleurs Elo SoloQ historiques ou par saison",
         options=[
-            SlashCommandOption(
-                name="saison",
-                description="Saison LoL (saison actuelle par défaut)",
-                type=interactions.OptionType.INTEGER,
-                required=False,
-            )
+            SlashCommandOption(name="periode", description="Historique par défaut, ou saison en cours",
+                               type=interactions.OptionType.STRING, required=False, choices=[
+                                   interactions.SlashCommandChoice(name="Historique", value="global"),
+                                   interactions.SlashCommandChoice(name="Par saison", value="saison"),
+                               ]),
+            SlashCommandOption(name="saison", description="Numéro de saison (implique le classement par saison)",
+                               type=interactions.OptionType.INTEGER, min_value=1, required=False),
         ],
     )
-    async def peak_elo_season(
-        self,
-        ctx: SlashContext,
-        saison: int = None,
-    ):
+    async def lol_peak_elo(self, ctx: SlashContext, periode: str = None, saison: int = None):
         await ctx.defer(ephemeral=False)
-        saison = await resolve_season(saison)
-
         if ctx.guild_id is None:
             return await ctx.send(":x: Cette commande doit être utilisée sur un serveur Discord.")
+        if periode == "global" and saison is not None:
+            return await ctx.send("Choisis une saison ou l’historique, sans combiner les deux.")
+
+        by_season = periode == "saison" or saison is not None
+        params = {"server_id": int(ctx.guild_id)}
+        if by_season:
+            saison = await resolve_season(saison)
+            params["season"] = int(saison)
+            source = "public.v_peak_elo_season"
+            season_column = "season"
+            condition = "AND season = :season"
+        else:
+            source = "public.v_peak_elo"
+            season_column = "peak_season"
+            condition = ""
 
         df = lire_bdd_perso(
             f"""
-            SELECT
-                riot_id,
-                riot_tagline,
-                peak_tier,
-                peak_rank,
-                peak_lp,
-                season,
-                peak_datetime
-            FROM public.v_peak_elo_season
-            WHERE server_id = :server_id
-              AND season = :season
-              AND peak_tier IS NOT NULL
-            ORDER BY
-                {TIER_ORDER_SQL} DESC,
-                {DIVISION_ORDER_SQL} DESC,
-                peak_lp DESC,
-                riot_id ASC
+            SELECT riot_id, riot_tagline, peak_tier, peak_rank, peak_lp,
+                   {season_column} AS season, peak_datetime
+            FROM {source}
+            WHERE server_id = :server_id AND peak_tier IS NOT NULL {condition}
+            ORDER BY {TIER_ORDER_SQL} DESC, {DIVISION_ORDER_SQL} DESC, peak_lp DESC, riot_id ASC
             """,
-            params={
-                "server_id": int(ctx.guild_id),
-                "season": int(saison),
-            },
-            index_col=None,
+            params=params, index_col=None,
         ).T
-
         await self._send_leaderboard(
-            ctx=ctx,
-            df=df,
-            title=f"Peak Elo SoloQ - Saison {saison}",
-            description=f"Meilleur rang SoloQ atteint par chaque compte suivi durant la saison {saison}.",
-            show_season=False,
+            ctx=ctx, df=df,
+            title=f"Peak Elo SoloQ - Saison {saison}" if by_season else "Peak Elo SoloQ - Historique",
+            description=("Meilleur rang SoloQ atteint par chaque compte suivi "
+                         + (f"durant la saison {saison}." if by_season else "sur l’ensemble des saisons.")),
+            show_season=not by_season,
         )
 
     async def _send_leaderboard(

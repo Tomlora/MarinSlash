@@ -88,7 +88,7 @@ distinctions enregistrées d'un match. Accepte EUW1_123456789 ou le
 numéro seul. Si plusieurs comptes suivis ont joué ce match, indique
 les noms disponibles et demande de préciser le Riot ID.
 
-**/lol_records_demo [scenario]** — prévisualiser un vrai message Discord
+**/lol_records_demo [scenario]** (propriétaire du bot uniquement) — prévisualiser un vrai message Discord
 éphémère avec un embed de match fictif, une image de scoreboard générée
 localement et le même résumé compact. Aucun accès Riot, aucun match ni
 record fictif écrit en base. Le menu permet de changer de situation

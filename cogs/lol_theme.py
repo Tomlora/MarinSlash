@@ -61,22 +61,25 @@ class ThemeCog(Extension):
 
     def __init__(self, bot):
         self.bot = bot
-        self.modal_cache: dict[str, dict] = {}
+        self.modal_cache: dict[int, dict] = {}
         self.delete_cache: dict[int, str] = {}
     
     @slash_command(
         name="theme",
         description="Gestion des thèmes de couleurs",
         sub_cmd_name="liste",
-        sub_cmd_description="Afficher tous les thèmes disponibles"
+        sub_cmd_description="Afficher tous les thèmes ou seulement les miens",
+        options=[SlashCommandOption(name="personnels", description="Uniquement mes thèmes",
+                                    type=OptionType.BOOLEAN, required=False)],
     )
-    async def theme_liste(self, ctx: SlashContext):
+    async def theme_liste(self, ctx: SlashContext, personnels: bool = False):
+        condition = "WHERE discord = :discord" if personnels else ""
         themes = lire_bdd_perso(
-            "SELECT index, name, discord FROM theme ORDER BY index",
-            format='dict',
-            index_col=None
+            f"SELECT index, name, discord FROM theme {condition} ORDER BY index",
+            format="dict", index_col=None,
+            params={"discord": str(ctx.author_id)} if personnels else None,
         )
-        
+
         if not themes:
             await ctx.send("❌ Aucun thème trouvé.", ephemeral=True)
             return
@@ -91,43 +94,7 @@ class ThemeCog(Extension):
         ]
         
         embed = Embed(
-            title="🎨 Thèmes disponibles",
-            color=0x3498db,
-            fields=fields
-        )
-        
-        await ctx.send(embed=embed, ephemeral=True)
-    
-    @slash_command(
-        name="theme",
-        description="Gestion des thèmes de couleurs",
-        sub_cmd_name="mes_themes",
-        sub_cmd_description="Afficher mes thèmes personnels"
-    )
-    async def theme_mes_themes(self, ctx: SlashContext):
-        discord_id = int(ctx.author_id)
-        
-        themes = lire_bdd_perso(
-            f"SELECT index, name FROM theme WHERE discord = '{discord_id}' ORDER BY index",
-            format='dict',
-            index_col=None
-        )
-        
-        if not themes:
-            await ctx.send("❌ Tu n'as créé aucun thème.", ephemeral=True)
-            return
-        
-        fields = [
-            EmbedField(
-                name=f"#{theme['index']}", 
-                value=theme.get('name', 'Sans nom'),
-                inline=True
-            )
-            for theme in themes.values()
-        ]
-        
-        embed = Embed(
-            title="🎨 Mes thèmes",
+            title="🎨 Mes thèmes" if personnels else "🎨 Thèmes disponibles",
             color=0x3498db,
             fields=fields
         )
@@ -344,31 +311,32 @@ class ThemeCog(Extension):
                 choices=[
                     SlashCommandChoice(name=c, value=c) for c in COULEURS_DISPONIBLES
                 ]
-            )
-        ]
+            ),
+            SlashCommandOption(name="valeur", description="R,G,B ou #RRGGBB (laisser vide pour le formulaire)",
+                               type=OptionType.STRING, required=False),
+        ],
     )
-    async def theme_modifier(self, ctx: SlashContext, theme_id: str, couleur: str):
+    async def theme_modifier(self, ctx: SlashContext, theme_id: str, couleur: str, valeur: str = None):
         discord_id = int(ctx.author_id)
-        
-        # Vérifier que le thème appartient à l'utilisateur
-        result = lire_bdd_perso(
-            f"SELECT discord, r_{couleur}, g_{couleur}, b_{couleur} FROM theme WHERE name = '{theme_id}'",
-            format='dict',
-            index_col=None
-        )
+        if couleur not in COULEURS_DISPONIBLES or theme_id == "Light":
+            return await ctx.send("Ce thème ou cette couleur ne peut pas être modifié.", ephemeral=True)
 
-        if theme_id == 'Light':
-            await ctx.send(f"❌ Ce thème n'est pas modifiable", ephemeral=True)
-            return
-        
-        if not result:
-            await ctx.send(f"❌ Thème '{theme_id}' introuvable.", ephemeral=True)
-            return
-        
-        if str(result[0].get('discord')) != str(discord_id):
-            await ctx.send("❌ Tu ne peux modifier que tes propres thèmes.", ephemeral=True)
-            return
-        
+        result = lire_bdd_perso(
+            f"""SELECT index, r_{couleur}, g_{couleur}, b_{couleur} FROM theme
+                WHERE name = :name AND discord = :discord""",
+            format="dict", index_col=None,
+            params={"name": theme_id, "discord": str(discord_id)},
+        )
+        if len(result) != 1:
+            return await ctx.send("Choisis un de tes thèmes avec un nom unique.", ephemeral=True)
+
+        if valeur is not None:
+            try:
+                rgb = parse_color(valeur)
+            except ValueError:
+                return await ctx.send("Utilise R,G,B (0 à 255) ou #RRGGBB.", ephemeral=True)
+            return await self._save_color(ctx, result[0]["index"], theme_id, couleur, rgb)
+
         current = (
             result[0][f'r_{couleur}'],
             result[0][f'g_{couleur}'],
@@ -378,6 +346,7 @@ class ThemeCog(Extension):
         # Stocker les données dans le cache avec l'ID utilisateur comme clé
         self.modal_cache[discord_id] = {
             "theme_name": theme_id,
+            "index": int(result[0]["index"]),
             "couleur": couleur
         }
         
@@ -412,48 +381,41 @@ class ThemeCog(Extension):
         
         await ctx.send_modal(modal)
     
-    @interactions.modal_callback("modal_theme_modifier")  # ID fixe, pas de regex
+    @interactions.modal_callback("modal_theme_modifier")
     async def on_modal_theme_modifier(self, ctx: ModalContext):
+        data = self.modal_cache.pop(int(ctx.author_id), None)
+        if not data:
+            return await ctx.send("Session expirée. Réessaie la commande.", ephemeral=True)
         try:
-            discord_id = int(ctx.author_id)
-            
-            # Récupérer les données depuis le cache
-            if discord_id not in self.modal_cache:
-                await ctx.send("❌ Session expirée. Réessaie la commande.", ephemeral=True)
-                return
-            
-            cache_data = self.modal_cache.pop(discord_id)
-            theme_name = cache_data["theme_name"]
-            couleur = cache_data["couleur"]
-            
-            r = int(ctx.responses["r_value"])
-            g = int(ctx.responses["g_value"])
-            b = int(ctx.responses["b_value"])
-            
-            if not all(0 <= v <= 255 for v in [r, g, b]):
-                raise ValueError("Les valeurs doivent être entre 0 et 255")
-            
-            requete_perso_bdd(f'''
-                UPDATE theme 
-                SET r_{couleur} = {r}, g_{couleur} = {g}, b_{couleur} = {b}
-                WHERE name = '{theme_name}'
-            ''')
-            
-            embed = Embed(
-                title=f"✅ Couleur '{couleur}' mise à jour",
-                description=f"Thème: {theme_name}",
-                color=rgb_to_hex_int(r, g, b),
-                fields=[
-                    EmbedField(name="Nouvelle valeur", value=f"RGB({r}, {g}, {b})", inline=True),
-                    EmbedField(name="Hex", value=f"#{r:02x}{g:02x}{b:02x}".upper(), inline=True)
-                ]
-            )
-            
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        except ValueError as e:
-            await ctx.send(f"❌ Erreur: {e}", ephemeral=True)
-    
+            rgb = tuple(int(ctx.responses[key]) for key in ("r_value", "g_value", "b_value"))
+        except ValueError:
+            return await ctx.send("Les valeurs RGB doivent être entières.", ephemeral=True)
+        await self._save_color(ctx, data["index"], data["theme_name"], data["couleur"], rgb)
+
+    async def _save_color(self, ctx, index, name, couleur, rgb):
+        if not all(0 <= v <= 255 for v in rgb):
+            return await ctx.send("Les valeurs RGB doivent être entre 0 et 255.", ephemeral=True)
+        r, g, b = rgb
+        changed = requete_perso_bdd(
+            f"""UPDATE theme SET r_{couleur} = :r, g_{couleur} = :g, b_{couleur} = :b
+                WHERE index = :idx AND name = :name AND discord = :discord""",
+            dict_params={"idx": int(index), "name": name, "discord": str(ctx.author_id),
+                         "r": r, "g": g, "b": b},
+            get_row_affected=True,
+        )
+        if not changed:
+            return await ctx.send("Thème introuvable ou modifié. Réessaie la commande.", ephemeral=True)
+        embed = Embed(
+            title=f"✅ Couleur '{couleur}' mise à jour",
+            description=f"Thème : {name}",
+            color=rgb_to_hex_int(r, g, b),
+            fields=[
+                EmbedField(name="RGB", value=str(rgb), inline=True),
+                EmbedField(name="Hex", value=f"#{r:02X}{g:02X}{b:02X}", inline=True),
+            ],
+        )
+        await ctx.send(embed=embed, ephemeral=True)
+
     @slash_command(
         name="theme",
         description="Gestion des thèmes de couleurs",
@@ -509,83 +471,6 @@ class ThemeCog(Extension):
         )
         
         await ctx.send(embed=embed, ephemeral=True)
-    
-    @slash_command(
-        name="theme",
-        description="Gestion des thèmes de couleurs",
-        sub_cmd_name="couleur_rapide",
-        sub_cmd_description="Modifier une couleur rapidement",
-        options=[
-            SlashCommandOption(
-                name="theme_id",
-                description="ID du thème",
-                type=OptionType.STRING,
-                required=True,
-                autocomplete=True
-            ),
-            SlashCommandOption(
-                name="couleur",
-                description="Nom de la couleur",
-                type=OptionType.STRING,
-                required=True,
-                choices=[
-                    SlashCommandChoice(name=c, value=c) for c in COULEURS_DISPONIBLES
-                ]
-            ),
-            SlashCommandOption(
-                name="valeur",
-                description="Valeur RGB (R,G,B) ou hex (#RRGGBB)",
-                type=OptionType.STRING,
-                required=True
-            )
-        ]
-    )
-    async def theme_couleur_rapide(
-        self,
-        ctx: SlashContext,
-        theme_id: str,
-        couleur: str,
-        valeur: str
-    ):
-        try:
-            discord_id = int(ctx.author_id)
-            r, g, b = parse_color(valeur)
-            
-            # Vérifier que le thème existe et appartient à l'utilisateur
-            result = lire_bdd_perso(
-                f"SELECT discord FROM theme WHERE name = '{theme_id}' ",
-                format='dict',
-                index_col=None
-            )
-            
-            if not result:
-                await ctx.send(f"❌ Thème #{theme_id} introuvable.", ephemeral=True)
-                return
-            
-            if result[0].get('discord') != discord_id:
-                await ctx.send("❌ Tu ne peux modifier que tes propres thèmes.", ephemeral=True)
-                return
-            
-            requete_perso_bdd(f'''
-                UPDATE theme 
-                SET r_{couleur} = {r}, g_{couleur} = {g}, b_{couleur} = {b}
-                WHERE index = {theme_id}
-            ''')
-            
-            embed = Embed(
-                title=f"✅ Couleur '{couleur}' mise à jour",
-                description=f"Thème #{theme_id}",
-                color=rgb_to_hex_int(r, g, b),
-                fields=[
-                    EmbedField(name="RGB", value=f"({r}, {g}, {b})", inline=True),
-                    EmbedField(name="Hex", value=f"#{r:02x}{g:02x}{b:02x}".upper(), inline=True)
-                ]
-            )
-            
-            await ctx.send(embed=embed, ephemeral=True)
-            
-        except ValueError as e:
-            await ctx.send(f"❌ {e}", ephemeral=True)
     
     @slash_command(
         name="theme",
@@ -890,44 +775,15 @@ class ThemeCog(Extension):
 
 
     @theme_voir.autocomplete("theme_id")
-    async def autocomplete_voir(self, ctx: interactions.AutocompleteContext):
-        liste_choix = await autocomplete_theme_recap(ctx.input_text)
-        await ctx.send(choices=liste_choix)
-
     @theme_modifier.autocomplete("theme_id")
-    async def autocomplete_voir(self, ctx: interactions.AutocompleteContext):
-        liste_choix = await autocomplete_theme_recap(ctx.input_text)
-        await ctx.send(choices=liste_choix)
-
     @theme_renommer.autocomplete("theme_id")
-    async def autocomplete_voir(self, ctx: interactions.AutocompleteContext):
-        liste_choix = await autocomplete_theme_recap(ctx.input_text)
-        await ctx.send(choices=liste_choix)
-
-    @theme_couleur_rapide.autocomplete("theme_id")
-    async def autocomplete_voir(self, ctx: interactions.AutocompleteContext):
-        liste_choix = await autocomplete_theme_recap(ctx.input_text)
-        await ctx.send(choices=liste_choix)
-
     @theme_supprimer.autocomplete("theme_id")
-    async def autocomplete_voir(self, ctx: interactions.AutocompleteContext):
-        liste_choix = await autocomplete_theme_recap(ctx.input_text)
-        await ctx.send(choices=liste_choix)
-
     @theme_copier.autocomplete("theme_source")
-    async def autocomplete_voir(self, ctx: interactions.AutocompleteContext):
-        liste_choix = await autocomplete_theme_recap(ctx.input_text)
-        await ctx.send(choices=liste_choix)
-        
     @theme_apercu.autocomplete("theme_id")
-    async def autocomplete_voir(self, ctx: interactions.AutocompleteContext):
-        liste_choix = await autocomplete_theme_recap(ctx.input_text)
-        await ctx.send(choices=liste_choix)
-
     @theme_selection.autocomplete("theme_id")
-    async def autocomplete_voir(self, ctx: interactions.AutocompleteContext):
-        liste_choix = await autocomplete_theme_recap(ctx.input_text)
-        await ctx.send(choices=liste_choix)
+    async def autocomplete_theme(self, ctx: interactions.AutocompleteContext):
+        await ctx.send(choices=await autocomplete_theme_recap(ctx.input_text))
+
 
 def setup(bot):
     ThemeCog(bot)

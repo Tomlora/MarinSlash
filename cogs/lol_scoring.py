@@ -665,9 +665,10 @@ class LolScore(Extension):
         self.bot: interactions.Client = bot
 
     @slash_command(
-        name="explain",
-        description="Affiche le détail des scores de performance d'une partie",
-        sub_cmd_name='scoring',
+        name="scoring",
+        description="Scores de performance LoL",
+        sub_cmd_name="explain",
+        sub_cmd_description="Affiche le détail des scores de performance d'une partie",
         options=[
             SlashCommandOption(
                 name="riot_id",
@@ -1047,9 +1048,10 @@ class LolScore(Extension):
     # =============================================================================
 
     @slash_command(
-        name="history",
-        description="Affiche les scores d'une partie enregistrée",
-        sub_cmd_name='scoring',
+        name="scoring",
+        description="Scores de performance LoL",
+        sub_cmd_name="history",
+        sub_cmd_description="Affiche les scores d'une partie enregistrée",
         options=[
             SlashCommandOption(
                 name="match_id",
@@ -1123,9 +1125,10 @@ class LolScore(Extension):
     # =============================================================================
 
     @slash_command(
-        name="baremes",
-        description="Affiche ta position dans les barèmes de scoring pour une partie",
-        sub_cmd_name='scoring',
+        name="scoring",
+        description="Scores de performance LoL",
+        sub_cmd_name="baremes",
+        sub_cmd_description="Affiche ta position dans les barèmes de scoring pour une partie",
         options=[
             SlashCommandOption(
                 name="riot_id",

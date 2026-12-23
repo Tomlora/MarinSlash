@@ -208,6 +208,26 @@ def test_reloaded_recap_sends_existing_views_and_challenges_together():
         assert rows[-1].components[-2].label == "🕘 Déjà croisés (2)"
         assert all(not button.get('disabled', False) for button in buttons[:-1])
 
+        # Le format image doit aussi fonctionner sans embed ni snapshot.
+        namespace["lire_bdd_perso"] = Mock(return_value=pd.DataFrame([{"image": b"data"}]).T)
+        ctx.send.reset_mock()
+        snapshot.reset_mock()
+        asyncio.run(namespace["load_embed"](None, ctx, "EUW1_123", format="image"))
+        assert set(ctx.send.call_args.kwargs) == {"files"}
+        assert namespace["lire_bdd_perso"].call_args.kwargs["params"] == {"match_id": "EUW1_123"}
+        snapshot.assert_not_awaited()
+
+
+def test_demo_is_owner_only():
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    cog = types.SimpleNamespace(bot=types.SimpleNamespace(app=types.SimpleNamespace(owner_id=42)))
+    ctx = types.SimpleNamespace(author=types.SimpleNamespace(id=7), send=AsyncMock(), defer=AsyncMock())
+    asyncio.run(COG.LolRecords.lol_records_demo.callback(cog, ctx))
+    ctx.defer.assert_not_awaited()
+    assert ctx.send.call_args.kwargs["ephemeral"] is True
+
 
 def test_real_embed_and_button_components():
     collector = COG.demo_collector("all_scopes")

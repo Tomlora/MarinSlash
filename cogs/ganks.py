@@ -12,6 +12,7 @@ from interactions import (
 from interactions.ext.paginators import Paginator
 
 from fonctions.lol_season import resolve_season
+from fonctions.gank_match import GankMatch
 from fonctions.autocomplete import autocomplete_riotid
 from fonctions.gestion_bdd import get_tag, lire_bdd_perso
 from fonctions.match import MatchLol
@@ -124,13 +125,13 @@ def _mode_choices():
     ]
 
 
-def _game_options():
+def _game_options(*, allow_match_only=False):
     return [
         SlashCommandOption(
             name="riot_id",
-            description="Joueur",
+            description="Joueur (facultatif avec un ID de match)" if allow_match_only else "Joueur",
             type=interactions.OptionType.STRING,
-            required=True,
+            required=not allow_match_only,
             autocomplete=True,
         ),
         SlashCommandOption(
@@ -261,7 +262,7 @@ class Ganks(Extension):
         """
         params = {"riot_id": riot_id, "riot_tag": riot_tag}
         if match_id is not None and str(match_id).strip():
-            requested = str(match_id).strip()
+            requested = GankMatch.normalize_match_id(match_id)
             params.update(
                 {
                     "match_id": requested,
@@ -414,17 +415,21 @@ class Ganks(Extension):
     @gank.subcommand(
         "resume",
         sub_cmd_description="Résumé de l'activité des deux junglers avant 14 min",
-        options=_game_options(),
+        options=_game_options(allow_match_only=True),
     )
     async def resume(
         self,
         ctx: SlashContext,
-        riot_id: str,
+        riot_id: str = None,
         riot_tag: str = None,
         numerogame: int = 0,
         match_id: str = None,
     ):
         await ctx.defer(ephemeral=False)
+        if not riot_id:
+            if not (match_id and match_id.strip()):
+                return await ctx.send("Précise un joueur ou un ID de match.")
+            return await GankMatch(self.bot).send(ctx, match_id)
         riot_id, riot_tag, payload, error = await self._context(
             riot_id, riot_tag, numerogame, match_id
         )
@@ -508,17 +513,21 @@ class Ganks(Extension):
     @gank.subcommand(
         "events",
         sub_cmd_description="Timeline des tentatives détectées avant 14 min",
-        options=_game_options(),
+        options=_game_options(allow_match_only=True),
     )
     async def events(
         self,
         ctx: SlashContext,
-        riot_id: str,
+        riot_id: str = None,
         riot_tag: str = None,
         numerogame: int = 0,
         match_id: str = None,
     ):
         await ctx.defer(ephemeral=False)
+        if not riot_id:
+            if not (match_id and match_id.strip()):
+                return await ctx.send("Précise un joueur ou un ID de match.")
+            return await GankMatch(self.bot).send(ctx, match_id, events_only=True)
         riot_id, riot_tag, payload, error = await self._context(
             riot_id, riot_tag, numerogame, match_id
         )

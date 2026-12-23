@@ -8,6 +8,9 @@ from fonctions.gestion_bdd import lire_bdd_perso
 from fonctions.lol_accounts import guild_account, set_active_objective
 
 
+OBJECTIFS = {1: "cs/min", 2: "% KP", 3: "KDA", 4: "morts max"}
+
+
 async def parametrer_objectif(ctx, riot_id, riot_tag, objectif_id, valeur, supprimer):
     await ctx.defer()
     if valeur is None and not supprimer:
@@ -21,7 +24,7 @@ async def parametrer_objectif(ctx, riot_id, riot_tag, objectif_id, valeur, suppr
 
     if supprimer:
         return await ctx.send("✅ Ton objectif a été supprimé.")
-    unite = {1: "cs/min", 2: "% KP", 3: "KDA", 4: "morts max"}[objectif_id]
+    unite = OBJECTIFS[objectif_id]
     await ctx.send(f"🎯 Ton objectif de **{valeur} {unite}** est enregistré pour toutes tes parties !")
 
 
@@ -35,106 +38,27 @@ class LoLObjectifs(Extension):
     async def lol_objectifs(self, ctx: SlashContext):
         pass
 
-    
-
-
-
-    @lol_objectifs.subcommand('cs_min',
-                           sub_cmd_description='Activation/Désactivation du tracker',
-                           options=[
-                               SlashCommandOption(name='riot_id',
-                                                  description="nom ingame",
-                                                  type=interactions.OptionType.STRING,
-                                                  required=True,
-                                                  autocomplete=True),
-                               SlashCommandOption(name='riot_tag',
-                                                  description="tag",
-                                                  type=interactions.OptionType.STRING,
-                                                  required=False),
-                                SlashCommandOption(
-                                    name="valeur",
-                                    description="Valeur cible de CS/min (laisse vide pour supprimer l'objectif)",
-                                    type=interactions.OptionType.NUMBER,
-                                    required=False
-                                ),
-                                SlashCommandOption(
-                                    name="supprimer",
-                                    description="Coche pour supprimer l'objectif cs/min",
-                                    type=interactions.OptionType.BOOLEAN,
-                                    required=False
-                                ),
-                                                  ])
-    async def objectif_cs_min(self,
-                             ctx: SlashContext,
-                             riot_id: str,
-                             riot_tag: str = None,
-                             valeur = None,
-                             supprimer: bool = False):
-        await parametrer_objectif(ctx, riot_id, riot_tag, 1, valeur, supprimer)
-
-    @objectif_cs_min.autocomplete("riot_id")
-    async def autocomplete_trackerconfig(self, ctx: interactions.AutocompleteContext):
-
-        liste_choix = await autocomplete_riotid(int(ctx.guild.id), ctx.input_text)
-
-        await ctx.send(choices=liste_choix)
-
-
-    @lol_objectifs.subcommand('kp',
-        sub_cmd_description='Fixe ou supprime ton objectif % KP',
+    @lol_objectifs.subcommand(
+        "definir",
+        sub_cmd_description="Fixe ou supprime un objectif de partie",
         options=[
-            SlashCommandOption(name='riot_id', description="nom ingame", type=interactions.OptionType.STRING, required=True, autocomplete=True),
-            SlashCommandOption(name='riot_tag', description="tag", type=interactions.OptionType.STRING, required=False),
-            SlashCommandOption(name="valeur", description="Pourcentage cible de Kill Participation (ex: 60)", type=interactions.OptionType.NUMBER, required=False),
-            SlashCommandOption(name="supprimer", description="Coche pour supprimer l'objectif KP", type=interactions.OptionType.BOOLEAN, required=False),
-        ])
-    async def objectif_kp(self, ctx: SlashContext, riot_id: str, riot_tag: str = None, valeur=None, supprimer: bool = False):
-        await parametrer_objectif(ctx, riot_id, riot_tag, 2, valeur, supprimer)
-
-    @objectif_kp.autocomplete("riot_id")
-    async def autocomplete_trackerconfig(self, ctx: interactions.AutocompleteContext):
-
-        liste_choix = await autocomplete_riotid(int(ctx.guild.id), ctx.input_text)
-
-        await ctx.send(choices=liste_choix)    
-
-
-
-    @lol_objectifs.subcommand('kda',
-        sub_cmd_description='Fixe ou supprime ton objectif KDA',
-        options=[
-            SlashCommandOption(name='riot_id', description="nom ingame", type=interactions.OptionType.STRING, required=True, autocomplete=True),
-            SlashCommandOption(name='riot_tag', description="tag", type=interactions.OptionType.STRING, required=False),
-            SlashCommandOption(name="valeur", description="Valeur cible de KDA", type=interactions.OptionType.NUMBER, required=False),
-            SlashCommandOption(name="supprimer", description="Coche pour supprimer l'objectif KDA", type=interactions.OptionType.BOOLEAN, required=False),
-        ])
-    async def objectif_kda(self, ctx: SlashContext, riot_id: str, riot_tag: str = None, valeur=None, supprimer: bool = False):
-        await parametrer_objectif(ctx, riot_id, riot_tag, 3, valeur, supprimer)
-
-    @objectif_kda.autocomplete("riot_id")
-    async def autocomplete_trackerconfig(self, ctx: interactions.AutocompleteContext):
-
-        liste_choix = await autocomplete_riotid(int(ctx.guild.id), ctx.input_text)
-
-        await ctx.send(choices=liste_choix) 
-
-
-    @lol_objectifs.subcommand('deaths',
-        sub_cmd_description='Fixe ou supprime ton objectif de morts max',
-        options=[
-            SlashCommandOption(name='riot_id', description="nom ingame", type=interactions.OptionType.STRING, required=True, autocomplete=True),
-            SlashCommandOption(name='riot_tag', description="tag", type=interactions.OptionType.STRING, required=False),
-            SlashCommandOption(name="valeur", description="Nombre de morts max (ex: 3)", type=interactions.OptionType.NUMBER, required=False),
-            SlashCommandOption(name="supprimer", description="Coche pour supprimer l\'objectif deaths", type=interactions.OptionType.BOOLEAN, required=False),
-        ])
-    async def objectif_deaths(self, ctx: SlashContext, riot_id: str, riot_tag: str = None, valeur=None, supprimer: bool = False):
-        await parametrer_objectif(ctx, riot_id, riot_tag, 4, valeur, supprimer)
-
-    @objectif_deaths.autocomplete("riot_id")
-    async def autocomplete_trackerconfig(self, ctx: interactions.AutocompleteContext):
-        liste_choix = await autocomplete_riotid(int(ctx.guild.id), ctx.input_text)
-        await ctx.send(choices=liste_choix)
-
+            SlashCommandOption(name="riot_id", description="Nom Riot", type=interactions.OptionType.STRING,
+                               required=True, autocomplete=True),
+            SlashCommandOption(name="statistique", description="Objectif à modifier",
+                               type=interactions.OptionType.INTEGER, required=True, choices=[
+                                   interactions.SlashCommandChoice(name=label, value=key)
+                                   for key, label in OBJECTIFS.items()
+                               ]),
+            SlashCommandOption(name="riot_tag", description="Tag Riot", type=interactions.OptionType.STRING, required=False),
+            SlashCommandOption(name="valeur", description="Valeur cible (ex. 60 pour 60 % KP)",
+                               type=interactions.OptionType.NUMBER, required=False),
+            SlashCommandOption(name="supprimer", description="Supprimer cet objectif",
+                               type=interactions.OptionType.BOOLEAN, required=False),
+        ],
+    )
+    async def objectif_definir(self, ctx: SlashContext, riot_id: str, statistique: int,
+                               riot_tag: str = None, valeur: float = None, supprimer: bool = False):
+        await parametrer_objectif(ctx, riot_id, riot_tag, statistique, valeur, supprimer)
 
     @lol_objectifs.subcommand("recap_jour",
         sub_cmd_description="Affiche ton récap des objectifs atteints aujourd'hui",
@@ -193,6 +117,7 @@ class LoLObjectifs(Extension):
 
 
 
+    @objectif_definir.autocomplete("riot_id")
     @recap_objectifs_jour.autocomplete("riot_id")
     async def autocomplete_trackerconfig(self, ctx: interactions.AutocompleteContext):
         liste_choix = await autocomplete_riotid(int(ctx.guild.id), ctx.input_text)
