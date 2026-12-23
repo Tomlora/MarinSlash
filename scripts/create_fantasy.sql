@@ -81,6 +81,27 @@ CREATE TABLE fantasy.draft_pick (
     UNIQUE (draft_id, team_id)
 );
 
+CREATE TABLE fantasy.trade (
+    id bigserial PRIMARY KEY,
+    season_id bigint NOT NULL REFERENCES fantasy.season(id) ON DELETE CASCADE,
+    proposer_manager_id bigint NOT NULL REFERENCES fantasy.manager(id),
+    recipient_manager_id bigint NOT NULL REFERENCES fantasy.manager(id),
+    status text NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'accepted', 'declined', 'cancelled', 'invalidated')),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    resolved_at timestamptz,
+    CHECK (proposer_manager_id <> recipient_manager_id)
+);
+
+CREATE TABLE fantasy.trade_asset (
+    id bigserial PRIMARY KEY,
+    trade_id bigint NOT NULL REFERENCES fantasy.trade(id) ON DELETE CASCADE,
+    from_manager_id bigint NOT NULL REFERENCES fantasy.manager(id),
+    player_id bigint,
+    team_id bigint,
+    CHECK (num_nonnulls(player_id,team_id)=1)
+);
+
 CREATE TABLE fantasy.roster_asset (
     id bigserial NOT NULL,
     season_id int8 NOT NULL,
@@ -247,6 +268,8 @@ ALTER TABLE fantasy.draft_pick ADD FOREIGN KEY (draft_id) REFERENCES fantasy.dra
 ALTER TABLE fantasy.draft_pick ADD FOREIGN KEY (manager_id) REFERENCES fantasy.manager(id) ON DELETE CASCADE;
 ALTER TABLE fantasy.draft_pick ADD FOREIGN KEY (player_id) REFERENCES fantasy.pro_player(id);
 ALTER TABLE fantasy.draft_pick ADD FOREIGN KEY (team_id) REFERENCES fantasy.pro_team(id);
+ALTER TABLE fantasy.trade_asset ADD FOREIGN KEY (player_id) REFERENCES fantasy.pro_player(id);
+ALTER TABLE fantasy.trade_asset ADD FOREIGN KEY (team_id) REFERENCES fantasy.pro_team(id);
 ALTER TABLE fantasy.roster_asset ADD FOREIGN KEY (season_id) REFERENCES fantasy.season(id) ON DELETE CASCADE;
 ALTER TABLE fantasy.season ADD FOREIGN KEY (league_id) REFERENCES fantasy.league(id) ON DELETE CASCADE;
 ALTER TABLE fantasy.roster_asset ADD FOREIGN KEY (manager_id) REFERENCES fantasy.manager(id) ON DELETE CASCADE;

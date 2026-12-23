@@ -14,6 +14,7 @@ from .providers.leaguepedia import LeaguepediaPlayerProvider, LeaguepediaProvide
 from .providers.season import LeaguepediaSchedule, fetch_games
 from .results import store_games
 from .sync import FantasySyncError, sync_player_pool
+from .trades import expire_offers
 
 
 LOGGER = logging.getLogger(__name__)
@@ -81,4 +82,8 @@ async def refresh(*, force=False) -> list[str]:
             LOGGER.exception("Fantasy %s", kind)
         await asyncio.to_thread(finish, kind, token, error)
         lines.append(f"⚠️ {label} · {error}" if error else f"✅ {label} · {summary}")
+    try:
+        await asyncio.to_thread(expire_offers)
+    except Exception:
+        LOGGER.exception("Expiration des offres Fantasy indisponible")
     return lines

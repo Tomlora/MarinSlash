@@ -52,7 +52,11 @@ REQUIRED_SCHEMA_COLUMNS = {
         "player_id",
         "team_id",
     },
+    "trade": {"id", "season_id", "proposer_manager_id", "recipient_manager_id", "status",
+              "created_at", "resolved_at"},
+    "trade_asset": {"trade_id", "from_manager_id", "player_id", "team_id"},
     "roster_asset": {
+        "acquired_at",
         "id",
         "season_id",
         "manager_id",

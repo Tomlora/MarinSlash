@@ -13,6 +13,7 @@ from interactions import (
     slash_command,
 )
 
+from fonctions.fantasy import trades
 from fonctions.fantasy.calendar import get_calendar
 from fonctions.fantasy.display import calendar_text, lineup_text, standings_text
 from fonctions.fantasy.lineups import get_lineup
@@ -43,6 +44,13 @@ STATUS_LABELS = {
 def league_option():
     return SlashCommandOption(name="league_id", description="Numéro de la Fantasy",
                               type=OptionType.INTEGER, min_value=1)
+
+
+def offer_options():
+    return [league_option(), SlashCommandOption(
+        name="offre", description="Numéro de l’offre dans /fantasy echange liste",
+        type=OptionType.INTEGER, min_value=1, autocomplete=True,
+    )]
 
 
 class FantasyLoL(Extension):
@@ -143,6 +151,126 @@ class FantasyLoL(Extension):
             choices = []
         await ctx.send(choices)
 
+    echange = fantasy.group("echange", "Échanges 1 contre 1 entre managers")
+
+    def _trade_args(self, ctx, league_id):
+        return dict(guild_id=self._guild_id(ctx), league_id=int(league_id),
+                    discord_user_id=int(ctx.author_id))
+
+    @echange.subcommand("proposer", sub_cmd_description="Propose un joueur ou une équipe contre un autre du même type",
+                        options=[league_option(),
+                                 SlashCommandOption(name="manager", type=OptionType.USER,
+                                                    description="Manager de la même ligue"),
+                                 SlashCommandOption(name="donne", type=OptionType.STRING,
+                                                    description="Ce que tu proposes", autocomplete=True),
+                                 SlashCommandOption(name="recois", type=OptionType.STRING,
+                                                    description="Ce que tu souhaites recevoir", autocomplete=True)])
+    async def trade_propose(self, ctx: SlashContext, league_id: int, manager: interactions.Member,
+                            donne: str, recois: str):
+        await ctx.defer(ephemeral=True)
+        try:
+            offer = await asyncio.to_thread(
+                trades.propose, **self._trade_args(ctx, league_id), recipient=int(manager.id),
+                offered=donne, requested=recois,
+            )
+        except Exception as exc:
+            return await self._error(ctx, exc)
+        details = (f"**Fantasy nº {league_id} · Offre nº {offer.id}**\n"
+                   f"<@{ctx.author_id}> donne **{offer.offered}** ↔ <@{manager.id}> donne **{offer.requested}**\n"
+                   f"Expire <t:{int(offer.deadline.timestamp())}:R>.")
+        try:
+            await manager.send(
+                f"{details}\nSur le serveur d’origine, utilise `/fantasy echange accepter "
+                f"league_id:{league_id} offre:{offer.id}` ou `/fantasy echange refuser`.",
+                allowed_mentions=interactions.AllowedMentions.none(),
+            )
+            notice = "Le manager a été prévenu en privé."
+        except interactions.errors.HTTPException:
+            notice = "Message privé impossible. L’offre reste accessible dans `/fantasy echange liste`."
+        await ctx.send(f"✅ {details}\n{notice}", ephemeral=True)
+
+    @trade_propose.autocomplete("donne")
+    @trade_propose.autocomplete("recois")
+    async def trade_assets(self, ctx: interactions.AutocompleteContext):
+        try:
+            target = ctx.author_id if str(ctx.focussed_option.name) == "donne" else ctx.kwargs["manager"]
+            choices = await asyncio.to_thread(
+                trades.asset_choices, **self._trade_args(ctx, ctx.kwargs["league_id"]),
+                owner=int(getattr(target, "id", target)), search=ctx.input_text,
+            )
+            if str(ctx.focussed_option.name) == "recois":
+                prefix = str(ctx.kwargs.get("donne", ""))[:2]
+                if prefix in {"j:", "e:"}:
+                    choices = [c for c in choices if c["value"].startswith(prefix)]
+        except (KeyError, ValueError, TypeError):
+            choices = []
+        await ctx.send(choices)
+
+    async def _resolve_trade(self, ctx, league_id, offre, action):
+        await ctx.defer(ephemeral=True)
+        try:
+            await asyncio.to_thread(trades.resolve, **self._trade_args(ctx, league_id),
+                                    trade_id=offre, action=action)
+        except Exception as exc:
+            return await self._error(ctx, exc)
+        labels = {"accepted": "acceptée. Vérifie ta composition avec `/fantasy roster`",
+                  "declined": "refusée", "cancelled": "annulée"}
+        await ctx.send(f"✅ Offre nº {offre} {labels[action]}.", ephemeral=True)
+
+    @echange.subcommand("accepter", sub_cmd_description="Accepte une offre reçue et échange les deux éléments",
+                        options=offer_options())
+    async def trade_accept(self, ctx: SlashContext, league_id: int, offre: int):
+        await self._resolve_trade(ctx, league_id, offre, "accepted")
+
+    @echange.subcommand("refuser", sub_cmd_description="Refuse une offre reçue", options=offer_options())
+    async def trade_decline(self, ctx: SlashContext, league_id: int, offre: int):
+        await self._resolve_trade(ctx, league_id, offre, "declined")
+
+    @echange.subcommand("annuler", sub_cmd_description="Retire une offre envoyée", options=offer_options())
+    async def trade_cancel(self, ctx: SlashContext, league_id: int, offre: int):
+        await self._resolve_trade(ctx, league_id, offre, "cancelled")
+
+    @trade_accept.autocomplete("offre")
+    @trade_decline.autocomplete("offre")
+    @trade_cancel.autocomplete("offre")
+    async def trade_numbers(self, ctx: interactions.AutocompleteContext):
+        try:
+            rows = await asyncio.to_thread(trades.list_trades, **self._trade_args(ctx, ctx.kwargs["league_id"]))
+            cancel = ctx.command.resolved_name.endswith("annuler")
+            choices = [{"name": f"nº {r.id} · {r.offered} ↔ {r.requested}"[:100], "value": r.id}
+                       for r in rows if (r.sender == int(ctx.author_id)) == cancel
+                       and str(ctx.input_text) in str(r.id)]
+        except (KeyError, ValueError, TypeError):
+            choices = []
+        await ctx.send(choices)
+
+    @echange.subcommand("liste", sub_cmd_description="Consulte tes offres privées ou les échanges conclus de la ligue",
+                        options=[league_option(), SlashCommandOption(
+                            name="historique", type=OptionType.BOOLEAN,
+                            description="Afficher les échanges acceptés de tous les managers", required=False),
+                            SlashCommandOption(name="page", type=OptionType.INTEGER,
+                                               description="Page des offres", min_value=1, required=False)])
+    async def trade_list(self, ctx: SlashContext, league_id: int, historique: bool = False, page: int = 1):
+        await ctx.defer(ephemeral=True)
+        try:
+            rows = await asyncio.to_thread(trades.list_trades, **self._trade_args(ctx, league_id),
+                                           history=bool(historique), page=page or 1)
+        except Exception as exc:
+            return await self._error(ctx, exc)
+        title = "Échanges conclus" if historique else "Mes offres en attente"
+        lines = [f"**{title} · Fantasy nº {league_id} · page {page or 1}**"]
+        for r in rows:
+            when = r.resolved_at if historique else r.locks_at
+            direction = "" if historique else ("Envoyée · " if r.sender == int(ctx.author_id) else "Reçue · ")
+            lines.append(f"{direction}**nº {r.id}** · <@{r.sender}> {r.offered[:28]} ↔ "
+                         f"<@{r.recipient}> {r.requested[:28]} · <t:{int(when.timestamp())}:R>")
+        if not rows:
+            lines.append("Aucun échange sur cette page.")
+        if not historique:
+            lines.append("Chaque manager donne l’élément à côté de son nom. "
+                         "Utilise `/fantasy echange` pour accepter, refuser ou annuler.")
+        await ctx.send("\n".join(lines), ephemeral=True)
+
     @fantasy.subcommand("classement", sub_cmd_description="Points de saison et duels par journée",
                         options=[league_option(), SlashCommandOption(
                             name="journee", description="Numéro de journée (dernière par défaut)",
@@ -170,6 +298,8 @@ class FantasyLoL(Extension):
             "**Une seule échéance pour les trois ligues**\n"
             "Du lundi 9 h au lundi suivant (Paris), le premier match fige toute la composition. "
             "Un report ne rouvre jamais la semaine. Un draft terminé après la limite compte dès la suivante.\n"
+            "Avant la limite, échange un joueur contre un joueur ou une équipe contre une équipe. "
+            "Les deux managers doivent être d’accord. Voir `/fantasy echange liste`.\n"
             "Les points des 5 titulaires et de l’équipe sont additionnés. "
             "En mode normalisé, on fait d’abord la moyenne des manches de chaque poste.\n"
             "Joueur · +2 kill, −0,5 mort, +1,5 assistance, +0,01 CS, +2/5/10 triple/quadra/penta, "

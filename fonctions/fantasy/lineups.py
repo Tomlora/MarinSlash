@@ -106,6 +106,20 @@ def _swap(conn, season, manager, old, new, deadline):
         """), args)
 
 
+def ensure_open(week, season):
+    """Même fenêtre pour les remplacements et les échanges entre managers."""
+    if week.locked:
+        raise FantasyServiceError(
+            f"Les trois championnats sont verrouillés. Prochaine semaine <t:{int(week.end.timestamp())}:R>."
+        )
+    if week.stale or not week.matches or not week.deadline:
+        raise FantasyServiceError("Calendrier en attente ou périmé. Vérifie `/fantasy calendrier`.")
+    if not season.starts_at or season.starts_at >= week.deadline or (
+        season.ends_at and season.ends_at <= week.now
+    ):
+        raise FantasyServiceError("La saison ne participe pas à cette journée.")
+
+
 def get_lineup(*, league_id, guild_id, discord_user_id, promote=None) -> Lineup:
     edit = promote is not None
     with transaction() as conn:
@@ -123,12 +137,7 @@ def get_lineup(*, league_id, guild_id, discord_user_id, promote=None) -> Lineup:
         cutoff = week.deadline if eligible and week.locked else week.now
         entries, unavailable = _entries(conn, season.id, manager, cutoff)
         if edit:
-            if week.locked:
-                raise FantasyServiceError(
-                    f"Les trois championnats sont verrouillés. Prochaine semaine <t:{int(week.end.timestamp())}:R>."
-                )
-            if week.stale or not eligible or not week.matches:
-                raise FantasyServiceError("Calendrier en attente ou périmé. Vérifie `/fantasy calendrier`.")
+            ensure_open(week, season)
             entries, old, new = substitute(entries, promote)
             if new.player_id in unavailable:
                 raise FantasyServiceError("Ce joueur n'a plus d'équipe active.")

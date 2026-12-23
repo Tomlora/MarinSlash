@@ -9,6 +9,18 @@
 5. `/fantasy calendrier` affiche la semaine en cours ou la prochaine semaine datée pendant une pause. L’option `semaines:0` impose la semaine en cours et `semaines:1` affiche la suivante. Discord affiche les heures dans ton fuseau.
 6. Retrouve les points cumulés, les duels et ta contribution par poste dans `/fantasy classement`. L’option `journee` permet de revoir une semaine déjà verrouillée. Le classement reste provisoire tant que des manches sont attendues ou que la semaine est en cours.
 
+## Échanger avec un autre manager
+
+**Un joueur contre un joueur ou une équipe professionnelle contre une équipe professionnelle.** Les lots et les échanges mixtes sont refusés.
+
+1. Lance `/fantasy echange proposer`, indique la ligue et le manager, puis sélectionne ce que tu donnes et ce que tu souhaites recevoir. Le bot prévient le destinataire en message privé si Discord le permet.
+2. Consulte `/fantasy echange liste` pour retrouver tes offres en cours même si les messages privés sont désactivés. Chaque nom de manager est suivi de ce qu’il donne.
+3. Le destinataire utilise `/fantasy echange accepter` ou `/fantasy echange refuser`. L’expéditeur peut retirer son offre avec `/fantasy echange annuler`. Le numéro de l’offre est proposé automatiquement.
+4. Après acceptation, vérifie `/fantasy roster`. Les échanges entre postes différents sont possibles si les deux effectifs restent valides. Si nécessaire, un remplaçant prend le poste laissé libre. Le bot vérifie les deux compositions au moment de proposer puis au moment de conclure.
+5. Tous les membres du serveur peuvent consulter les échanges conclus avec `/fantasy echange liste historique:true`. Les offres en cours sont visibles uniquement des deux managers concernés.
+
+Les offres expirent au premier match de la semaine. Une acceptation rend caduques les autres offres concernant les deux joueurs ou équipes transférés. Les points des semaines précédentes restent acquis à leur propriétaire de l’époque.
+
 ## Échéance commune
 
 Une semaine va du lundi à 9 h au lundi suivant à 9 h, heure de Paris. Ce découpage garde les matchs américains du dimanche soir dans la même journée Fantasy, y compris au changement d’heure.
@@ -18,7 +30,7 @@ Une semaine va du lundi à 9 h au lundi suivant à 9 h, heure de Paris. Ce déco
 - Un report ou une annulation ne repousse jamais une limite déjà enregistrée. Une série annulée ne rapporte aucun point. Toutes les manches d’une série relèvent de la semaine de son horaire programmé.
 - Un début réel plus tôt ou une publication tardive peut avancer la clôture. Le calcul relit les joueurs en place strictement avant cette limite dans `roster_history`. Une modification enregistrée entre les deux horaires ne rapporte donc rien pour la semaine écoulée.
 - Un draft terminé à la limite ou après elle ne donne aucun point rétroactif. La première journée jouée est la suivante avec des matchs.
-- Sans série datée dans la semaine ou après deux heures sans actualisation réussie du calendrier, les remplacements sont suspendus. Une semaine vide ne consomme aucun tour des duels.
+- Sans série datée dans la semaine ou après deux heures sans actualisation réussie du calendrier, les remplacements et les échanges sont suspendus. Une semaine vide ne consomme aucun tour des duels.
 
 ## Règles et formats
 

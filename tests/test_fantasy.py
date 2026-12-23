@@ -112,6 +112,7 @@ def test_refresh_isolates_failed_schedule(monkeypatch):
         return "ok"
 
     monkeypatch.setattr(automation, "prepare_season", lambda: None)
+    monkeypatch.setattr(automation, "expire_offers", lambda: None)
     monkeypatch.setattr(automation, "claim", lambda *args: 1)
     monkeypatch.setattr(automation, "finish", lambda k, t, e: done.append((k, e)))
     monkeypatch.setattr(automation, "run_job", run)
@@ -127,6 +128,9 @@ def test_discord_commands_and_calendar(monkeypatch):
     admin.setup(bot)
     assert {"fantasy remplacer", "fantasy calendrier", "fantasy classement", "fantasy roster"} <= {
         c.resolved_name for c in bot.application_commands}
+    commands = {c.resolved_name: c for c in bot.application_commands}
+    assert {f"fantasy echange {name}" for name in ("proposer", "accepter", "refuser", "annuler", "liste")} <= commands.keys()
+    check_trade_commands(commands, monkeypatch, cog)
     cal = Calendar(WED, *week_bounds(WED), None, None, (), {}, None)
     assert "suspendus" in deadline_text(cal)
     assert "Aucun horaire" in deadline_text(replace(cal, now=cal.start-timedelta(days=1)))
@@ -139,3 +143,27 @@ def test_discord_commands_and_calendar(monkeypatch):
                                    status="scheduled", team1_label="A"*60, team2_label="B"*60, games=0,
                                    best_of=3) for c in Competition for i in range(7))
     assert len(calendar_text(replace(cal, matches=matches, refreshed=WED, deadline=WED))) <= 2000
+
+
+def check_trade_commands(commands, monkeypatch, cog):
+    manager = SimpleNamespace(id=8, send=AsyncMock())
+    ctx = SimpleNamespace(author_id=7, guild_id=1, defer=AsyncMock(), send=AsyncMock(),
+                          kwargs={"league_id": 42, "manager": manager, "donne": "j:1"},
+                          focussed_option=SimpleNamespace(name="recois"), input_text="")
+    monkeypatch.setattr(cog.trades, "asset_choices", lambda **kw: [
+        {"name": "Joueur", "value": "j:2"}, {"name": "Équipe", "value": "e:2"}])
+    propose = commands["fantasy echange proposer"]
+    asyncio.run(propose.autocomplete_callbacks["recois"](ctx))
+    ctx.send.assert_awaited_once_with([{"name": "Joueur", "value": "j:2"}])
+    ctx.send.reset_mock()
+    monkeypatch.setattr(cog.trades, "propose", lambda **kw: cog.trades.Offer(33, "A", "B", WED))
+    asyncio.run(propose.callback(ctx, 42, manager, "j:1", "j:2"))
+    assert "offre:33" in manager.send.call_args.args[0]
+    assert ctx.send.call_args.kwargs["ephemeral"]
+    monkeypatch.setattr(cog.trades, "list_trades", lambda **kw: [
+        SimpleNamespace(id=33, sender=7, offered="A", requested="B"),
+        SimpleNamespace(id=34, sender=8, offered="C", requested="D")])
+    for name, expected in (("annuler", 33), ("accepter", 34), ("refuser", 34)):
+        ctx.command = commands[f"fantasy echange {name}"]
+        asyncio.run(ctx.command.autocomplete_callbacks["offre"](ctx))
+        assert [o["value"] for o in ctx.send.call_args.args[0]] == [expected]
