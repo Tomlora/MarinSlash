@@ -15,6 +15,7 @@ class ProviderPlayer:
     role: PlayerRole
     team_external_id: str
     competition: Competition
+    substitute: bool = False
 
 
 @dataclass(frozen=True)

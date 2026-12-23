@@ -1,4 +1,5 @@
 import asyncio
+import json
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from fonctions.fantasy.display import calendar_text, deadline_text
 from fonctions.fantasy.lineups import substitute
 from fonctions.fantasy.locks import ScheduledMatch, locked_competitions, week_bounds
 from fonctions.fantasy.models import Competition, PlayerAsset, PlayerRole, TeamAsset
+from fonctions.fantasy.providers.backup import parse_events
 from fonctions.fantasy.providers.leaguepedia import LEAGUE_NAMES, LeaguepediaProviderError
 from fonctions.fantasy.providers.season import parse_game, parse_schedule
 from fonctions.fantasy.roster import choose_initial_roster
@@ -120,6 +122,18 @@ def test_refresh_isolates_failed_schedule(monkeypatch):
     assert done == [("schedule", "indisponible"), ("results", None), ("pool", None)]
 
 
+def test_backup_only_uses_dated_main_events():
+    event = {"__typename":"EventMatch", "id":"a", "league":{"slug":"lec"},
+             "tournament":{"name":"Winter"}, "startTime":"2027-01-27T17:00:00Z",
+             "state":"unstarted", "matchTeams":[{"name":"A"},{"name":"B"}],
+             "match":{"strategy":{"count":3}}}
+    html = "<script>" + json.dumps([event, event, dict(event,id="b",league={"slug":"lcs"}),
+        dict(event,id="c",tournament={"name":"Qualifier"}), dict(event,id="d",startTime=None),
+        dict(event,id="e",startTime="2026-01-27T17:00:00Z")]) + "</script>"
+    match, = parse_events(html, {Competition.LEC})
+    assert (match.external_id,match.scheduled_at_utc,match.best_of) == ("riot:a", WED, 3)
+
+
 def test_discord_commands_and_calendar(monkeypatch):
     import cogs.fantasy_lol as cog
     import cogs.fantasy_admin as admin
@@ -130,6 +144,9 @@ def test_discord_commands_and_calendar(monkeypatch):
         c.resolved_name for c in bot.application_commands}
     commands = {c.resolved_name: c for c in bot.application_commands}
     assert {f"fantasy echange {name}" for name in ("proposer", "accepter", "refuser", "annuler", "liste")} <= commands.keys()
+    assert {f"fantasy {key}" for key in ("accueil","marche","recruter","joueur","bilan","quitter",
+        "gestion draft","gestion saison","gestion manager","gestion salon","gestion corriger")} <= commands.keys()
+    assert {"nom","comparer"} <= commands["fantasy joueur"].autocomplete_callbacks.keys()
     check_trade_commands(commands, monkeypatch, cog)
     cal = Calendar(WED, *week_bounds(WED), None, None, (), {}, None)
     assert "suspendus" in deadline_text(cal)

@@ -94,7 +94,7 @@ def _save_pool(teams, players) -> PlayerPoolSyncResult:
         "teams": json.dumps([dict(code=t.competition.value, ref=t.external_id, name=t.name,
                                  short_name=t.short_name) for t in teams]),
         "players": json.dumps([dict(code=p.competition.value, ref=p.external_id, handle=p.handle,
-                                    role=p.role.value, team=p.team_external_id) for p in players]),
+                                    role=p.role.value, team=p.team_external_id, sub=p.substitute) for p in players]),
     }
     with transaction() as conn:
         conn.execute(text("SELECT pg_advisory_xact_lock(20270116)"))
@@ -106,7 +106,7 @@ def _save_pool(teams, players) -> PlayerPoolSyncResult:
         conn.execute(text("""
             CREATE TEMP TABLE incoming_players ON COMMIT DROP AS
             SELECT * FROM jsonb_to_recordset(CAST(:players AS jsonb))
-                AS p(code text, ref text, handle text, role text, team text)
+                AS p(code text, ref text, handle text, role text, team text, sub boolean)
         """), params)
         conn.execute(text("""
             INSERT INTO fantasy.pro_team (competition_code, external_id, name, short_name, active, updated_at)
@@ -120,10 +120,10 @@ def _save_pool(teams, players) -> PlayerPoolSyncResult:
               AND NOT EXISTS (SELECT FROM incoming_teams i WHERE i.ref=t.external_id AND i.code=t.competition_code)
         """)).rowcount
         conn.execute(text("""
-            INSERT INTO fantasy.pro_player (external_id, handle, role, active, updated_at)
-            SELECT ref, handle, role, TRUE, now() FROM incoming_players
+            INSERT INTO fantasy.pro_player (external_id, handle, role, active, updated_at, substitute)
+            SELECT ref, handle, role, TRUE, now(), sub FROM incoming_players
             ON CONFLICT (external_id) DO UPDATE SET
-                handle=EXCLUDED.handle, role=EXCLUDED.role, active=TRUE, updated_at=now()
+                handle=EXCLUDED.handle, role=EXCLUDED.role, substitute=EXCLUDED.substitute, active=TRUE, updated_at=now()
         """))
         conn.execute(text("""
             CREATE TEMP TABLE incoming_history ON COMMIT DROP AS

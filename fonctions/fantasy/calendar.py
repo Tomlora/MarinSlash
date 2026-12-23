@@ -33,6 +33,11 @@ def store_schedule(matches: list[ProviderMatch]) -> int:
     with transaction() as conn:
         conn.execute(text("SELECT pg_advisory_xact_lock(20270117)"))
         now = conn.execute(text("SELECT clock_timestamp()")).scalar_one()
+        verified = {}
+        for match in matches:
+            if match.status in LOCKABLE_STATUSES:
+                source = "LoL Esports" if match.external_id.startswith("riot:") else "Leaguepedia"
+                verified.setdefault((match.competition.value, source), []).append(match.scheduled_at_utc)
         deadlines = {}
         rows = []
         for m in matches:
@@ -46,8 +51,36 @@ def store_schedule(matches: list[ProviderMatch]) -> int:
             rows.append(dict(key=m.external_id, code=m.competition.value, name=m.tournament,
                              at=at, t1=m.team1_external_id, t2=m.team2_external_id,
                              status=m.status, bo=m.best_of, games=m.games_expected))
+        for (code, source), dates in verified.items():
+            first, last = START, END
+            if source == "LoL Esports":
+                first, last = week_bounds(min(dates))[0], week_bounds(max(dates))[1]
+                # Pas de deuxième série pour une semaine déjà importée de Leaguepedia.
+                existing = conn.execute(text("""
+                    SELECT scheduled_at_utc FROM fantasy.match_schedule WHERE competition_code=:code
+                    AND external_id NOT LIKE 'riot:%' AND status IN ('scheduled','live','completed')
+                    AND scheduled_at_utc BETWEEN :first AND :last
+                """), dict(code=code, first=first, last=last)).scalars()
+                known = {week_bounds(at)[0] for at in existing}
+                rows = [r for r in rows if r["code"] != code or week_bounds(r["at"])[0] not in known]
+            else:
+                conn.execute(text("""
+                    UPDATE fantasy.match_schedule SET status='cancelled'
+                    WHERE competition_code=:code AND external_id LIKE 'riot:%'
+                      AND scheduled_at_utc>=:first AND scheduled_at_utc<:last
+                      AND status<>'cancelled'
+                """), dict(code=code, first=week_bounds(min(dates))[0], last=week_bounds(max(dates))[1]))
+            conn.execute(text("""
+                INSERT INTO fantasy.schedule_coverage
+                    (competition_code,refreshed_at,window_start,window_end,source)
+                VALUES (:code,clock_timestamp(),:first,:last,:source)
+                ON CONFLICT (competition_code) DO UPDATE SET refreshed_at=EXCLUDED.refreshed_at,
+                    window_start=EXCLUDED.window_start,window_end=EXCLUDED.window_end,source=EXCLUDED.source
+            """), dict(code=code, first=first, last=last, source=source))
         for start, cutoff in sorted(deadlines.items()):
             advance_deadline(conn, start, cutoff)
+        if not rows:
+            return len(matches)
         # A partial response never removes matches or pushes back a deadline.
         conn.execute(text("""
             INSERT INTO fantasy.match_schedule AS old
@@ -84,6 +117,8 @@ class Calendar:
     pool: dict
     next_lock: datetime | None
     pool_notice: str | None = None
+    missing: tuple = ()
+    backup: tuple = ()
 
     @property
     def locked(self):
@@ -91,7 +126,7 @@ class Calendar:
 
     @property
     def stale(self):
-        return not self.refreshed or self.now - self.refreshed > timedelta(hours=2)
+        return bool(self.missing) or not self.refreshed or self.now - self.refreshed > timedelta(hours=2)
 
 
 def read_calendar(conn, *, offset=0, for_update=False) -> Calendar:
@@ -104,9 +139,14 @@ def read_calendar(conn, *, offset=0, for_update=False) -> Calendar:
     deadline = conn.execute(text("""
         SELECT locks_at FROM fantasy.play_week WHERE starts_at=:start
     """), {"start": start}).scalar()
-    refreshed = conn.execute(text("""
-        SELECT last_success_at FROM fantasy.sync_job WHERE kind='schedule' AND source='leaguepedia-2027'
-    """)).scalar()
+    coverage = conn.execute(text("""
+        SELECT competition_code,refreshed_at,source FROM fantasy.schedule_coverage
+        WHERE window_start<=greatest(:start,:begin) AND window_end>=least(:end,:finish)
+    """), dict(start=start, end=end, begin=START, finish=END)).all()
+    missing = tuple(c.value for c in Competition if not any(
+        r.competition_code == c.value and now-r.refreshed_at <= timedelta(hours=2) for r in coverage))
+    backup = tuple(r.competition_code for r in coverage if r.source == "LoL Esports")
+    refreshed = min((r.refreshed_at for r in coverage), default=None)
     matches = conn.execute(text("""
         SELECT competition_code, scheduled_at_utc, team1_label, team2_label, best_of, status,
                games_expected, (SELECT count(*) FROM fantasy.game g WHERE g.schedule_id=m.id) AS games
@@ -124,7 +164,7 @@ def read_calendar(conn, *, offset=0, for_update=False) -> Calendar:
     notice = conn.execute(text("""
         SELECT last_error FROM fantasy.sync_job WHERE kind='pool' AND source='leaguepedia-2027'
     """)).scalar()
-    return Calendar(now, start, end, deadline, refreshed, tuple(matches), pool, next_lock, notice)
+    return Calendar(now, start, end, deadline, refreshed, tuple(matches), pool, next_lock, notice, missing, backup)
 
 
 def get_calendar(offset=None) -> Calendar:
@@ -143,7 +183,7 @@ def pending_series() -> dict[str, Competition]:
             SELECT m.external_id, m.competition_code
             FROM fantasy.match_schedule m
             WHERE scheduled_at_utc >= :start AND scheduled_at_utc < :end
-              AND scheduled_at_utc <= now() AND status IN ('live','completed')
+              AND scheduled_at_utc <= now() AND status IN ('live','completed') AND external_id NOT LIKE 'riot:%'
               AND (games_expected IS NULL OR games_expected >
                   (SELECT count(*) FROM fantasy.game g WHERE g.schedule_id=m.id))
             ORDER BY checked_at NULLS FIRST, scheduled_at_utc DESC, m.id LIMIT 5

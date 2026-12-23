@@ -20,7 +20,13 @@ REQUIRED_SCHEMA_COLUMNS = {
     "player_game_stats": {"game_id", "player_id", "team_id", "kills", "deaths", "assists",
                           "cs", "triple_kills", "quadra_kills", "penta_kills"},
     "team_game_stats": {"game_id", "team_id", "won", "barons", "dragons", "towers", "first_blood"},
+    "round_report": {"season_id", "starts_at", "number", "payload", "closed_at", "reopened_by"},
+    "season_archive": {"season_id", "summary"},
+    "notice": {"season_id", "event_key", "channel_id", "body", "expires_at", "delivered_at", "next_attempt", "private_user"},
+    "stat_correction": {"id", "season_id", "game_id", "kind", "asset_id", "field", "value", "author_id", "reason"},
+    "schedule_coverage": {"competition_code", "refreshed_at", "window_start", "window_end", "source"},
     "league": {
+        "channel_id", "announcements_enabled",
         "id",
         "guild_id",
         "name",
@@ -30,9 +36,9 @@ REQUIRED_SCHEMA_COLUMNS = {
         "max_managers",
     },
     "season": {"id", "league_id", "name", "scoring_rule_version"},
-    "manager": {"id", "league_id", "discord_user_id", "draft_position"},
+    "manager": {"id", "league_id", "discord_user_id", "draft_position", "enrolled"},
     "pro_team": {"id", "competition_code", "external_id", "name", "active"},
-    "pro_player": {"id", "external_id", "handle", "role", "active"},
+    "pro_player": {"id", "external_id", "handle", "role", "active", "substitute"},
     "pro_player_team_history": {
         "id",
         "player_id",
@@ -40,7 +46,7 @@ REQUIRED_SCHEMA_COLUMNS = {
         "valid_from",
         "valid_until",
     },
-    "draft": {"id", "season_id", "status", "rounds"},
+    "draft": {"id", "season_id", "status", "rounds", "pick_seconds", "pick_deadline", "paused"},
     "draft_pick": {
         "id",
         "draft_id",
@@ -65,6 +71,7 @@ REQUIRED_SCHEMA_COLUMNS = {
         "slot",
     },
     "roster_history": {
+        "acquired_role", "acquired_competition",
         "id",
         "season_id",
         "manager_id",
@@ -100,10 +107,11 @@ def prepare_season() -> None:
     """Install the additive migration once, even with multiple bot workers."""
     with transaction() as connection:
         connection.execute(text("SELECT pg_advisory_xact_lock(20270115)"))
-        if connection.execute(text("SELECT to_regclass('fantasy.play_week')")).scalar():
-            return
         connection.execute(text("SET LOCAL lock_timeout = '5s'"))
-        connection.exec_driver_sql(Path(__file__).with_name("season_2027.sql").read_text(encoding="utf-8"))
+        if not connection.execute(text("SELECT to_regclass('fantasy.play_week')")).scalar():
+            connection.exec_driver_sql(Path(__file__).with_name("season_2027.sql").read_text(encoding="utf-8"))
+        if not connection.execute(text("SELECT to_regclass('fantasy.operation_version')")).scalar():
+            connection.exec_driver_sql(Path(__file__).with_name("operations.sql").read_text(encoding="utf-8"))
 
 
 def schema_is_ready() -> bool:

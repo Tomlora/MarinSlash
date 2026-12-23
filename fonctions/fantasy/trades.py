@@ -140,7 +140,7 @@ def propose(*, league_id, guild_id, discord_user_id, recipient, offered, request
         return Offer(trade, _name(x), _name(y), week.deadline)
 
 
-def _transfer(conn, season, before, after, at):
+def _transfer(conn, season, before, after, at, reason="trade"):
     """Libérer les postes concernés avant réattribution, sans toucher aux autres historiques."""
     acquired = {}
     for manager, entries in before.items():
@@ -170,15 +170,18 @@ def _transfer(conn, season, before, after, at):
             if entry not in before[manager]:
                 player, team = _key(entry)
                 changes.append(dict(season=season, manager=manager, player=player, team=team,
-                                    slot=entry.slot.value, at=at,
+                                    slot=entry.slot.value, at=at, reason=reason,
+                                    role=entry.player.role.value if entry.player else None,
+                                    code=entry.player.competition.value if entry.player else None,
                                     acquired=acquired.get((manager, player, team), at)))
     conn.execute(text("""
         INSERT INTO fantasy.roster_asset (season_id,manager_id,player_id,team_id,slot,acquired_at)
         VALUES (:season,:manager,:player,:team,:slot,:acquired)
     """), changes)
     conn.execute(text("""
-        INSERT INTO fantasy.roster_history (season_id,manager_id,player_id,team_id,slot,valid_from,reason)
-        VALUES (:season,:manager,:player,:team,:slot,:at,'trade')
+        INSERT INTO fantasy.roster_history
+            (season_id,manager_id,player_id,team_id,slot,valid_from,reason,acquired_role,acquired_competition)
+        VALUES (:season,:manager,:player,:team,:slot,:at,:reason,:role,:code)
     """), changes)
 
 
@@ -249,9 +252,9 @@ def asset_choices(*, league_id, guild_id, discord_user_id, owner, search):
             LEFT JOIN fantasy.draft_pick dp ON dp.draft_id=d.id AND dp.player_id=a.player_id
             LEFT JOIN fantasy.pro_player p ON p.id=a.player_id
             LEFT JOIN fantasy.pro_team t ON t.id=a.team_id
-            WHERE a.season_id=:season AND a.manager_id=:manager AND (p.active OR t.active)
+            WHERE a.season_id=:season AND a.manager_id=:manager AND (:mine OR p.active OR t.active)
             ORDER BY name
-        """), dict(season=season.id, manager=ids[owner]))
+        """), dict(season=season.id, manager=ids[owner],mine=owner==discord_user_id))
         return [{"name": f"{r.name} · {r.role}"[:100],
                  "value": f"j:{r.player_id}" if r.player_id else f"e:{r.team_id}"}
                 for r in rows if search.casefold() in f"{r.name} {r.role}".casefold()]

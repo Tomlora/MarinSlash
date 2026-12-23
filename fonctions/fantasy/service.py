@@ -57,6 +57,8 @@ class DraftBoardView:
     completed_picks: int
     next_manager: Optional[ManagerView]
     picks: tuple[PickView, ...]
+    deadline: object = None
+    paused: bool = False
 
 
 @dataclass(frozen=True)
@@ -81,7 +83,7 @@ def _league_row(
     row = connection.execute(
         text(
             """
-            SELECT id, guild_id, name, owner_discord_id, status, scoring_mode, max_managers
+            SELECT id, guild_id, name, owner_discord_id, status, scoring_mode, max_managers, channel_id
             FROM fantasy.league
             WHERE id = :league_id AND guild_id = :guild_id
             """
@@ -119,7 +121,7 @@ def _manager_rows(connection: Connection, league_id: int, *, for_update: bool = 
             """
             SELECT id, discord_user_id, draft_position, joined_at
             FROM fantasy.manager
-            WHERE league_id = :league_id
+            WHERE league_id = :league_id AND enrolled
             ORDER BY draft_position NULLS LAST, joined_at, id
             """
             + suffix
@@ -214,7 +216,7 @@ def join_league(*, league_id: int, guild_id: int, discord_user_id: int) -> Leagu
                     """
                     SELECT id
                     FROM fantasy.manager
-                    WHERE league_id = :league_id AND discord_user_id = :discord_user_id
+                    WHERE league_id = :league_id AND discord_user_id = :discord_user_id AND enrolled
                     """
                 ),
                 {"league_id": league_id, "discord_user_id": discord_user_id},
@@ -224,7 +226,7 @@ def join_league(*, league_id: int, guild_id: int, discord_user_id: int) -> Leagu
 
             manager_count = int(
                 connection.execute(
-                    text("SELECT COUNT(*) FROM fantasy.manager WHERE league_id = :league_id"),
+                    text("SELECT COUNT(*) FROM fantasy.manager WHERE league_id = :league_id AND enrolled"),
                     {"league_id": league_id},
                 ).scalar_one()
             )
@@ -236,6 +238,7 @@ def join_league(*, league_id: int, guild_id: int, discord_user_id: int) -> Leagu
                     """
                     INSERT INTO fantasy.manager (league_id, discord_user_id)
                     VALUES (:league_id, :discord_user_id)
+                    ON CONFLICT (league_id,discord_user_id) DO UPDATE SET enrolled=true, joined_at=now()
                     """
                 ),
                 {"league_id": league_id, "discord_user_id": discord_user_id},
@@ -288,8 +291,10 @@ def check_draft_pool(connection: Connection, managers: int) -> None:
 
 
 def start_draft(
-    *, league_id: int, guild_id: int, requester_discord_id: int
+    *, league_id: int, guild_id: int, requester_discord_id: int, seconds: int = 120, channel_id=None
 ) -> DraftBoardView:
+    if not 30 <= seconds <= 1800:
+        raise FantasyServiceError("Durée attendue entre 30 et 1 800 secondes.")
     with transaction() as connection:
         league = _league_row(connection, league_id, guild_id, for_update=True)
         if int(league.owner_discord_id) != int(requester_discord_id):
@@ -348,9 +353,16 @@ def start_draft(
             raise FantasyServiceError("Un draft a déjà été lancé pour cette saison.")
 
         connection.execute(
-            text("UPDATE fantasy.league SET status = 'draft' WHERE id = :league_id"),
-            {"league_id": league_id},
+            text("""UPDATE fantasy.league SET status='draft',channel_id=CASE WHEN announcements_enabled
+                     THEN coalesce(channel_id,:channel) END WHERE id=:id"""),
+            {"id": league_id, "channel": channel_id},
         )
+        connection.execute(text("""
+            UPDATE fantasy.draft SET pick_seconds=:seconds,paused=false,
+                pick_deadline=clock_timestamp()+make_interval(secs=>:seconds)
+            WHERE season_id=:season
+        """), dict(seconds=seconds, season=season.id))
+        _announce_turn(connection, season.id, shuffled[0].discord_user_id, 1, "🐍 Draft lancé")
 
     return get_draft_board(league_id=league_id, guild_id=guild_id)
 
@@ -503,7 +515,7 @@ def _materialize_rosters(connection: Connection, season_id: int, draft_id: int) 
             SELECT m.id
             FROM fantasy.manager m
             JOIN fantasy.season s ON s.league_id = m.league_id
-            WHERE s.id = :season_id
+            WHERE s.id = :season_id AND m.enrolled
             ORDER BY m.draft_position
             """
         ),
@@ -612,6 +624,49 @@ def _materialize_rosters(connection: Connection, season_id: int, draft_id: int) 
             )
 
 
+def _announce_turn(conn, season, user, number, message):
+    conn.execute(text("""
+        INSERT INTO fantasy.notice (season_id,event_key,channel_id,body,expires_at)
+        SELECT s.id, 'pick:' || d.id || ':' || CAST(:number AS text), l.channel_id,
+               '**Fantasy nº ' || l.id || '** · ' || :body || ' · <t:' ||
+               floor(extract(epoch from d.pick_deadline)) || ':' || 'R>', d.pick_deadline
+        FROM fantasy.season s JOIN fantasy.league l ON l.id=s.league_id
+        JOIN fantasy.draft d ON d.season_id=s.id
+        WHERE s.id=:season AND l.channel_id IS NOT NULL AND d.pick_deadline IS NOT NULL
+        ON CONFLICT (season_id,event_key) DO UPDATE SET body=EXCLUDED.body,
+            channel_id=EXCLUDED.channel_id, expires_at=EXCLUDED.expires_at, next_attempt=now(), delivered_at=NULL
+    """), dict(season=season, number=number, body=f"{message} · choix nº {number} pour <@{user}>"))
+
+
+def _auto_choice(conn, draft_id, assets, **turn):
+    roles = {a.role for a in assets if a.player_id}
+    leagues = {a.player_competition for a in assets if a.player_id}
+    pool = conn.execute(text("""
+        SELECT p.handle AS name, p.role, t.competition_code AS code, p.substitute
+        FROM fantasy.pro_player p JOIN fantasy.pro_player_team_history h
+          ON h.player_id=p.id AND h.valid_until IS NULL
+        JOIN fantasy.pro_team t ON h.team_id=t.id AND t.active
+        WHERE p.active AND NOT EXISTS (
+            SELECT FROM fantasy.draft_pick dp WHERE dp.draft_id=:draft AND dp.player_id=p.id)
+        UNION ALL
+        SELECT t.name, NULL, t.competition_code, false FROM fantasy.pro_team t
+        WHERE t.active AND NOT EXISTS (
+            SELECT FROM fantasy.draft_pick dp WHERE dp.draft_id=:draft AND dp.team_id=t.id)
+        ORDER BY name
+    """), dict(draft=draft_id)).all()
+    # Postes absents, diversité, équipe puis banc. Même validation que le choix manuel.
+    for row in sorted(pool, key=lambda r: (r.role in roles, r.role is None, r.substitute, r.code in leagues)):
+        kind = "player" if row.role else "team"
+        try:
+            _validate_candidate(**turn, current_assets=assets, candidate_type=kind,
+                                candidate_role=row.role, candidate_competition=row.code)
+            (_resolve_player if row.role else _resolve_team)(conn, row.name)
+        except FantasyServiceError:
+            continue
+        return kind, row.name
+    raise FantasyServiceError("Aucun choix automatique valide. Vérifie les effectifs.")
+
+
 def pick_asset(
     *,
     league_id: int,
@@ -619,6 +674,7 @@ def pick_asset(
     discord_user_id: int,
     asset_type: str,
     asset_name: str,
+    _due_draft: int | None = None,
 ) -> PickResult:
     asset_type = str(asset_type).lower().strip()
     if asset_type not in {"player", "team"}:
@@ -635,7 +691,7 @@ def pick_asset(
             draft = connection.execute(
                 text(
                     """
-                    SELECT id, status, rounds
+                    SELECT id, status, rounds, paused, pick_deadline, clock_timestamp() AS db_now
                     FROM fantasy.draft
                     WHERE season_id = :season_id
                     FOR UPDATE
@@ -646,6 +702,13 @@ def pick_asset(
             if draft is None or draft.status != "active":
                 raise FantasyServiceError("Le draft n'est pas actif.")
 
+            if draft.paused:
+                raise FantasyServiceError("Le draft est en pause.")
+            due = bool(draft.pick_deadline and draft.db_now >= draft.pick_deadline)
+            if _due_draft is not None and (draft.id != _due_draft or not due):
+                raise FantasyServiceError("Ce tour n’est plus à traiter.")
+            if _due_draft is None and due:
+                raise FantasyServiceError("Temps écoulé. Choix automatique en cours.")
             managers = _manager_views(_manager_rows(connection, league_id))
             ordered_managers = [
                 manager for manager in managers if manager.draft_position is not None
@@ -670,7 +733,11 @@ def pick_asset(
             expected_manager = next(
                 manager for manager in ordered_managers if manager.manager_id == expected_manager_id
             )
-            if int(expected_manager.discord_user_id) != int(discord_user_id):
+            current_assets = _manager_pick_assets(connection, draft.id, expected_manager_id)
+            if _due_draft is not None:
+                asset_type, asset_name = _auto_choice(connection, draft.id, current_assets,
+                    manager_ids=manager_ids, manager_id=expected_manager_id, overall_pick=overall_pick)
+            elif int(expected_manager.discord_user_id) != int(discord_user_id):
                 raise FantasyServiceError(
                     f"Ce n'est pas ton tour. Le pick #{overall_pick} appartient à "
                     f"<@{expected_manager.discord_user_id}>."
@@ -712,9 +779,6 @@ def pick_asset(
             if already_picked is not None:
                 raise FantasyServiceError("Cet asset a déjà été drafté.")
 
-            current_assets = _manager_pick_assets(
-                connection, int(draft.id), expected_manager_id
-            )
             _validate_candidate(
                 manager_ids=manager_ids,
                 manager_id=expected_manager_id,
@@ -725,6 +789,9 @@ def pick_asset(
                 candidate_competition=competition,
             )
 
+            if _due_draft is None and draft.pick_deadline:
+                if connection.execute(text("SELECT clock_timestamp()")).scalar_one() >= draft.pick_deadline:
+                    raise FantasyServiceError("Temps écoulé. Choix automatique en cours.")
             round_number = ((overall_pick - 1) // len(manager_ids)) + 1
             connection.execute(
                 text(
@@ -749,6 +816,10 @@ def pick_asset(
                 },
             )
 
+            connection.execute(text("""
+                DELETE FROM fantasy.notice WHERE season_id=:season AND event_key LIKE 'pick:%'
+                AND delivered_at IS NULL
+            """), dict(season=season.id))
             draft_completed = overall_pick == total_picks
             if draft_completed:
                 _materialize_rosters(connection, int(season.id), int(draft.id))
@@ -777,6 +848,22 @@ def pick_asset(
                     {"season_id": int(season.id)},
                 )
 
+                connection.execute(text("""
+                    INSERT INTO fantasy.notice (season_id,event_key,channel_id,body,expires_at)
+                    SELECT :season,'draft-end',channel_id,:body,now()+interval '1 day'
+                    FROM fantasy.league WHERE id=:id AND channel_id IS NOT NULL
+                    ON CONFLICT DO NOTHING
+                """), dict(season=season.id, id=league_id,
+                         body=f"🏁 Dernier choix · {asset_display_name}. Retrouve ton équipe dans `/fantasy accueil`."))
+            else:
+                connection.execute(text("""
+                    UPDATE fantasy.draft SET pick_deadline=clock_timestamp()+make_interval(secs=>pick_seconds)
+                    WHERE id=:draft
+                """), dict(draft=draft.id))
+                next_user = ordered_managers[manager_ids.index(manager_for_pick(manager_ids, overall_pick+1))]
+                label = "Choix automatique" if _due_draft else "Choix"
+                _announce_turn(connection, season.id, next_user.discord_user_id,
+                               overall_pick+1, f"{label} de <@{expected_manager.discord_user_id}> · {asset_display_name}")
             pick_view = PickView(
                 overall_pick=overall_pick,
                 round_number=round_number,
@@ -798,7 +885,7 @@ def list_leagues(guild_id, user):
         return conn.execute(text("""
             SELECT l.id,l.name,l.status,l.max_managers,count(m.id) AS managers,
                    bool_or(m.discord_user_id=:user) AS mine
-            FROM fantasy.league l JOIN fantasy.manager m ON m.league_id=l.id
+            FROM fantasy.league l JOIN fantasy.manager m ON m.league_id=l.id AND m.enrolled
             WHERE l.guild_id=:guild AND l.status IN ('registration','draft','active')
             GROUP BY l.id
             HAVING bool_or(m.discord_user_id=:user) OR l.status='registration'
@@ -855,7 +942,7 @@ def get_draft_board(*, league_id: int, guild_id: int) -> DraftBoardView:
         draft = connection.execute(
             text(
                 """
-                SELECT id, status
+                SELECT id, status, pick_deadline, paused
                 FROM fantasy.draft
                 WHERE season_id = :season_id
                 """
@@ -927,4 +1014,6 @@ def get_draft_board(*, league_id: int, guild_id: int) -> DraftBoardView:
             completed_picks=len(picks),
             next_manager=next_manager,
             picks=picks,
+            deadline=draft.pick_deadline if draft.status == "active" else None,
+            paused=draft.paused,
         )

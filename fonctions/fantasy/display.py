@@ -52,8 +52,12 @@ def calendar_text(cal, *, compact=False):
                              f"– {(m.team2_label or '?')[:14]}{extra}")
     if cal.next_lock:
         lines.append(f"\nProchaine échéance connue · {stamp(cal.next_lock)}")
+    if cal.missing:
+        lines.append("⚠️ Horaires non vérifiés · " + ", ".join(cal.missing))
+    if cal.backup:
+        lines.append("Secours LoL Esports · " + ", ".join(cal.backup))
     if cal.refreshed:
-        lines.append(f"Leaguepedia · mise à jour {stamp(cal.refreshed, 'R')} · horaires susceptibles d’avancer")
+        lines.append(f"Vérification {stamp(cal.refreshed, 'R')} · horaires susceptibles d’avancer")
     if compact:
         if cal.pool_notice:
             lines.append(f"⚠️ {cal.pool_notice[:240]}")
@@ -63,9 +67,10 @@ def calendar_text(cal, *, compact=False):
     return "\n".join(lines)
 
 
-def lineup_text(lineup):
+def lineup_text(lineup, target=None):
     cal = lineup.calendar
-    lines = ["**Mon effectif · Fantasy 2027**", deadline_text(cal)]
+    title = f"Effectif de <@{target}>" if target else "Mon effectif"
+    lines = [f"**{title} · Fantasy 2027**", deadline_text(cal)]
     if not lineup.eligible and cal.locked:
         lines.append("Draft terminé après la clôture. Tu joueras à partir de la prochaine semaine datée.")
     order = (*STARTER_SLOTS, RosterSlot.TEAM, RosterSlot.BENCH)
@@ -77,7 +82,7 @@ def lineup_text(lineup):
             lines.append("")
         warning = " · hors effectif" if entry.player and entry.player.player_id in lineup.unavailable else ""
         lines.append(f"`{role}` **{name[:40]}** · {asset.competition.value}{warning}")
-    if lineup.eligible and not cal.locked and not cal.stale and cal.matches:
+    if not target and lineup.eligible and not cal.locked and not cal.stale and cal.matches:
         lines.append("\n`/fantasy remplacer` · choisis le remplaçant, son poste est détecté.")
     return "\n".join(lines)
 
@@ -90,7 +95,7 @@ def standings_text(board, number=None):
     number = number or len(board.rounds)
     week, duels = board.rounds[number - 1]
     mode = "Somme" if board.scoring == "classic_sum" else "Moyenne par poste"
-    pending = any(not w.complete for w, _ in board.rounds)
+    pending = any(not w.closed for w, _ in board.rounds)
     lines = [f"🏆 **{board.name} · Général** · {mode}" + (" · provisoire" if pending else "")]
     previous = None
     for index, (user, points) in enumerate(board.totals, 1):
@@ -99,7 +104,7 @@ def standings_text(board, number=None):
         lines.append(f"`{rank}.` <@{user}> · **{points:.2f}** pts")
         previous = points
     lines += [f"\n**Journée {number} · {stamp(week.starts_at, 'd')}**",
-              f"{week.games} manche(s) importée(s) · " + ("terminée" if week.complete else "provisoire")]
+              f"{week.games} manche(s) importée(s) · " + ("validée" if week.closed else "provisoire")]
     for pair in duels:
         lines.append("  vs  ".join(f"<@{u}> **{p:.2f}**" for u, p in pair)
                      + (" · exempt" if len(pair) == 1 else ""))

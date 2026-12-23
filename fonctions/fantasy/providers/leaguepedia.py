@@ -125,7 +125,7 @@ class LeaguepediaPlayerProvider(PlayerProvider):
                 "Tor.League=League,Tor.Name=Tournament,Tor.DateStart=DateStart,"
                 "TR.Team=TournamentTeam,"
                 "P.ID=PlayerId,P.Player=Player,P.OverviewPage=PlayerPage,"
-                "P.Team=CurrentTeam,P.Role=CurrentRole,"
+                "P.Team=CurrentTeam,P.Role=CurrentRole,P.IsSubstitute=Substitute,"
                 "Tm.Short=TeamShort"
             ),
             "where": (
@@ -227,6 +227,7 @@ class LeaguepediaPlayerProvider(PlayerProvider):
                     external_id=player_page,
                     handle=handle,
                     role=role,
+                    substitute=str(title.get("Substitute")) == "1",
                     team_external_id=current_team,
                     competition=competition,
                 )

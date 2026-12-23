@@ -12,6 +12,7 @@ from .database import prepare_season, transaction
 from .models import Competition
 from .providers.leaguepedia import LeaguepediaPlayerProvider, LeaguepediaProviderError
 from .providers.season import LeaguepediaSchedule, fetch_games
+from .providers.backup import backup_schedule
 from .results import store_games
 from .sync import FantasySyncError, sync_player_pool
 from .trades import expire_offers
@@ -48,7 +49,17 @@ def finish(kind, token, error):
 
 async def run_job(kind):
     if kind == "schedule":
-        matches = await LeaguepediaSchedule().fetch_schedule(Competition, START, END)
+        try:
+            matches = await LeaguepediaSchedule().fetch_schedule(Competition, START, END)
+        except (LeaguepediaProviderError, KeyError, ValueError, TimeoutError):
+            LOGGER.warning("Calendrier primaire indisponible", exc_info=True)
+            matches = []
+        missing = set(Competition) - {m.competition for m in matches if m.status != "cancelled"}
+        if missing:
+            try:
+                matches.extend(await backup_schedule(missing))
+            except Exception:
+                LOGGER.warning("Calendrier de secours indisponible", exc_info=True)
         count = await asyncio.to_thread(store_schedule, matches)
         return f"{count} séries datées"
     if kind == "results":
