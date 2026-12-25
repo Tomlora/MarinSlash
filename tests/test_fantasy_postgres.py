@@ -12,6 +12,9 @@ from sqlalchemy.engine import make_url
 
 from fonctions.fantasy import (
     automation,
+    planning,
+    journal,
+    manual,
     calendar,
     database,
     service,
@@ -428,6 +431,9 @@ def test_manager_draft_and_autopicks(engine):
     management.manage(**other, action="quitter")
     service.join_league(**other)
     management.manage(**mine, action="exclure", target=8)
+    with pytest.raises(service.FantasyServiceError, match="Exclusion"):
+        service.join_league(**other)
+    management.manage(**mine, action="reintegrer", target=8)
     service.join_league(**other)
     with pytest.raises(service.FantasyServiceError):
         management.manage(**other, action="salon", channel=123)
@@ -505,7 +511,7 @@ def test_freeze_correction_archive_and_new_season(engine, drafted):
         assert insights.report(**mine, view=view)
     (recap,) = events.take_notices()
     assert "MVP" in recap.body and "Confrontations" in recap.body
-    events.delivered(recap)
+    events.delivered(recap, 987)
     events.review_league(**keys)
     assert not events.take_notices()
     change = dict(**mine, game=1, asset="LFL0MID", field="kills", value=0, reason="Vérification")
@@ -517,9 +523,163 @@ def test_freeze_correction_archive_and_new_season(engine, drafted):
     assert not standings(**mine).rounds[0][0].closed
     finalize(**mine, action="valider", number=1)
     assert all(row[0] == 1 for _, row in standings(**mine).table)
+    (revision,) = events.take_notices()
+    assert "corrigés" in revision.body
+    assert events.recap_details(revision)[2] == 987
+    assert "kills" in journal.history(**mine, kind="corrections")
     assert "🏆" in finalize(**mine, action="terminer")
     management.manage(**mine, action="split", name="Printemps 2027")
     assert "Saison 2027" in insights.archive(**keys)
+    assert "Coach" in insights.archive(**keys)
     assert service.get_league(**keys).season_name == "Printemps 2027"
     assert service.get_draft_board(**keys).draft_id is None
     assert service.start_draft(**keys, requester_discord_id=7).next_manager
+
+
+def test_private_recovery_and_cancellation(engine):
+    league = service.create_league(guild_id=1, owner_discord_id=7, name="Privée", invite="secret")
+    keys = dict(guild_id=1, league_id=league.league_id)
+    assert not service.list_leagues(1, 8)
+    with pytest.raises(service.FantasyServiceError):
+        service.get_league(**keys, viewer=8)
+    with pytest.raises(service.FantasyServiceError):
+        service.join_league(**keys, discord_user_id=8, code="invalide")
+    service.join_league(**keys, discord_user_id=8, code="secret")
+    management.recover(**keys, old_owner=7, successor=8, admin=10)
+    with pytest.raises(service.FantasyServiceError):
+        management.recover(**keys, old_owner=7, successor=7, admin=10)
+    args = dict(**keys, discord_user_id=8)
+    assert "Reprise" in journal.history(**args, kind="managers")
+    management.manage(**args, action="prive")
+    with pytest.raises(service.FantasyServiceError):
+        service.join_league(**keys, discord_user_id=9, code="secret")
+    management.manage(**args, action="supprimer")
+    assert service.get_league(**keys).status == "cancelled" and not service.list_leagues(1, 8)
+
+
+def test_draft_invites_preferences_and_automatic_start(engine):
+    keys = dict(
+        league_id=service.create_league(guild_id=1, owner_discord_id=7, name="Plan").league_id, guild_id=1
+    )
+    args = dict(**keys, discord_user_id=7)
+    teams = [ProviderTeam(f"{c.value}{i}", f"{c.value}{i}", None, c) for c in Competition for i in range(2)]
+    _save_pool(
+        teams,
+        [
+            ProviderPlayer(t.name + r.value, t.name + r.value, r, t.name, t.competition)
+            for t in teams
+            for r in PlayerRole
+        ],
+    )
+    planning.schedule(**args, date="12/01/2090 18:00", channel=123)
+    service.join_league(**keys, discord_user_id=8)
+    assert {n.private_user for n in events.take_notices()} == {None, 7, 8}
+    for u in (7, 8):
+        planning.preference(**keys, discord_user_id=u, action="ajouter", name="LCS1MID")
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE fantasy.league SET draft_at=now()-interval '1 minute'"))
+    events.advance_turns()
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE fantasy.draft SET pick_deadline=clock_timestamp()"))
+    events.advance_turns()
+    board = service.get_draft_board(**keys)
+    assert board.picks[0].asset_name == "LCS1MID" and len(board.picks) == 1
+
+
+def test_plan_only_applied_when_open(engine, drafted, monkeypatch):
+    keys, *_ = drafted
+    args = dict(**keys, discord_user_id=7)
+    cal = calendar.get_calendar()
+    with pytest.raises(service.FantasyServiceError):
+        planning.plan(**args, name="LFL0TOP")
+    monkeypatch.setattr(planning, "read_calendar", lambda *a, **kw: replace(cal, deadline=cal.now))
+    planning.plan(**args, name="LFL0TOP")
+    planning.apply_due()
+
+    def starter():
+        return next(e.player.handle for e in get_lineup(**args).entries if e.slot.value == "TOP")
+
+    assert starter() == "LEC0TOP"
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE fantasy.lineup_plan SET starts_at=:at"), dict(at=cal.start))
+    monkeypatch.setattr(planning, "read_calendar", calendar.read_calendar)
+    planning.apply_due()
+    assert starter() == "LFL0TOP"
+    assert "Plan appliqué" in journal.history(**args, kind="mercato")
+
+
+def test_alerts_and_inbox(engine, drafted):
+    keys, *_ = drafted
+    events.set_monitor(1, 100)
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE fantasy.sync_job SET failing_since=now()-interval '4 hours'"))
+    events.monitor()
+    events.monitor()
+    (notice,) = events.take_notices()
+    assert notice.channel_id == 100
+    assert "Import schedule" in journal.history(**keys, discord_user_id=7, kind="notifications")
+    assert "Import schedule" not in journal.history(**keys, discord_user_id=8, kind="notifications")
+
+
+def test_bad_game_does_not_cancel_batch_and_manual_repair(engine, drafted):
+    keys, players, token, first, last = drafted
+    calendar.store_schedule([replace(first, scheduled_at_utc=token, status="completed", games_expected=2)])
+    stats = [
+        ProviderPlayerGameStats(p.external_id, p.team_external_id, 0, 0, 0, 0)
+        for p in players
+        if p.competition == Competition.LFL
+    ]
+    game = ProviderGame(
+        "good",
+        Competition.LFL,
+        "test",
+        "first",
+        1,
+        token,
+        token,
+        1800,
+        "LFL0",
+        stats,
+        [ProviderTeamGameStats("LFL0", True), ProviderTeamGameStats("LFL1", False)],
+    )
+    bad = replace(game, game_number=2, external_game_id="bad", player_stats=stats[:9])
+    assert store_games(["first"], [bad, game]) == 1
+    assert manual.missing_games()[0]["imported"] == [1]
+    data = dict(
+        series="first",
+        number=2,
+        start=token.isoformat(),
+        duration=1800,
+        teams=[
+            dict(
+                id=team,
+                won=team == "LFL0",
+                barons=0,
+                dragons=1,
+                towers=4,
+                first_blood=False,
+                players=[
+                    dict(
+                        id=p.external_id,
+                        role=p.role.value,
+                        kills=2,
+                        deaths=1,
+                        assists=0,
+                        cs=280,
+                        triple=0,
+                        quadra=0,
+                        penta=0,
+                    )
+                    for p in players
+                    if p.team_external_id == team
+                ],
+            )
+            for team in ("LFL0", "LFL1")
+        ],
+    )
+    manual.supplement(data, 7, "Vérification")
+    assert manual.missing_games()
+    manual.supplement(data, 7, "Vérification", True)
+    assert not manual.missing_games()
+    assert store_games(["first"], [replace(game, game_number=2, external_game_id="return")]) == 0
+    assert standings(**keys).rounds[0][0].games == 2

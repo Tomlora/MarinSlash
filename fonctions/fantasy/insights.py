@@ -13,11 +13,12 @@ from .matchups import round_robin
 
 from .scoring import PlayerGameStats, score_player
 from .service import FantasyServiceError, _league_row
-from .standings import best_lineup, standings, tie_break
+from .standings import best_lineup, standings, tie_break, medals
+from .service import check_view
 
 
 def duel_text(board):
-    lines = ["**Confrontations · journées validées**", "V / N / D · Écart · Marqués · Points"]
+    lines = ["**Confrontations · journées validées**", "V / N / D · Écart · Marqués · Points · Moyenne"]
     previous = None
     for pos, (user, row) in enumerate(board.table, 1):
         key = tie_break(row)
@@ -25,12 +26,10 @@ def duel_text(board):
             rank = pos
         previous = key
         lines.append(
-            f"`{rank}.` <@{user}> · {row[1]} / {row[2]} / {row[3]} · {row[5]:+.2f} · {row[6]:.2f} · **{row[0]} pts**"
+            f"`{rank}.` <@{user}> · {row[1]} / {row[2]} / {row[3]} · {row[5]:+.2f} · {row[6]:.2f} · **{row[0]} pts** · {float(key[0]):.2f}"
             + (f" · {row[4]} exemption(s)" if row[4] else "")
         )
-    lines.append(
-        "Victoire 3 · nul 1 · défaite ou exemption 0. Départage à la différence puis aux points marqués."
-    )
+    lines.append("3/1/0 · Classement par duel joué, puis écart moyen et points moyens. Exemptions exclues.")
     return "\n".join(lines)
 
 
@@ -69,9 +68,10 @@ def recap(board, index):
     return "\n".join(lines) + "\n\n" + duel_text(board)
 
 
-def archive(*, league_id, guild_id, page=1):
+def archive(*, league_id, guild_id, page=1, viewer=None):
     with transaction() as conn:
         league = _league_row(conn, league_id, guild_id)
+        check_view(conn, league, viewer)
         rows = conn.execute(
             text("""
             SELECT s.name,a.archived_at,a.summary FROM fantasy.season_archive a
@@ -86,6 +86,8 @@ def archive(*, league_id, guild_id, page=1):
         f"🏆 **{league.name} · {rows.name}** · {stamp(rows.archived_at, 'd')}",
         "Champion(s) · " + " et ".join(f"<@{u}>" for u in rows.summary["champions"]),
     ]
+    if rows.summary.get("awards"):
+        lines.append(medals(rows.summary["awards"]))
     totals = dict(rows.summary["totals"])
     for u, row in rows.summary["table"]:
         lines.append(f"<@{u}> · **{row[0]}** pts de duel · {totals[u]:.2f} pts Fantasy")
@@ -94,8 +96,18 @@ def archive(*, league_id, guild_id, page=1):
 
 def report(*, view, number=None, page=1, **keys):
     if view == "archives":
-        return archive(league_id=keys["league_id"], guild_id=keys["guild_id"], page=page)
+        return archive(
+            league_id=keys["league_id"], guild_id=keys["guild_id"], viewer=keys["discord_user_id"], page=page
+        )
+    if view in {"mercato", "managers", "notifications", "corrections"}:
+        from .journal import history
+
+        return history(**keys, kind=view, page=page)
     board = standings(**keys)
+    if view == "pronostics":
+        from .forecast import forecast_text
+
+        return forecast_text(board)
     if view == "duels":
         return duel_text(board)
     if not board.rounds:
@@ -230,8 +242,16 @@ def dashboard(**keys):
     return "\n".join(lines), board.users.get(other)
 
 
-def player_search(query):
+def player_search(query, team=False):
     with transaction() as conn:
+        if team:
+            return list(
+                conn.execute(
+                    text("""SELECT name FROM fantasy.pro_team WHERE active
+                   AND position(lower(:q) in lower(name))>0 ORDER BY name LIMIT 25"""),
+                    dict(q=query),
+                ).scalars()
+            )
         return [
             r.handle
             for r in conn.execute(

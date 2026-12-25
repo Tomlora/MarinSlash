@@ -13,20 +13,71 @@ from sqlalchemy.engine import Connection
 REQUIRED_SCHEMA_COLUMNS = {
     "competition": {"code", "display_name", "timezone", "active"},
     "play_week": {"starts_at", "ends_at", "locks_at"},
-    "match_schedule": {"id", "external_id", "competition_code", "scheduled_at_utc", "status",
-                       "tournament", "best_of", "games_expected", "checked_at", "team1_label", "team2_label"},
-    "sync_job": {"kind", "last_attempt_at", "last_success_at", "last_error", "source"},
+    "match_schedule": {
+        "id",
+        "external_id",
+        "competition_code",
+        "scheduled_at_utc",
+        "status",
+        "tournament",
+        "best_of",
+        "games_expected",
+        "checked_at",
+        "team1_label",
+        "team2_label",
+    },
+    "sync_job": {"kind", "last_attempt_at", "last_success_at", "last_error", "source", "failing_since"},
     "game": {"id", "schedule_id", "external_game_id", "started_at", "duration_seconds", "source"},
-    "player_game_stats": {"game_id", "player_id", "team_id", "kills", "deaths", "assists",
-                          "cs", "triple_kills", "quadra_kills", "penta_kills"},
+    "player_game_stats": {
+        "game_id",
+        "player_id",
+        "team_id",
+        "kills",
+        "deaths",
+        "assists",
+        "cs",
+        "triple_kills",
+        "quadra_kills",
+        "penta_kills",
+    },
     "team_game_stats": {"game_id", "team_id", "won", "barons", "dragons", "towers", "first_blood"},
     "round_report": {"season_id", "starts_at", "number", "payload", "closed_at", "reopened_by"},
     "season_archive": {"season_id", "summary"},
-    "notice": {"season_id", "event_key", "channel_id", "body", "expires_at", "delivered_at", "next_attempt", "private_user"},
-    "stat_correction": {"id", "season_id", "game_id", "kind", "asset_id", "field", "value", "author_id", "reason"},
+    "notice": {
+        "season_id",
+        "event_key",
+        "channel_id",
+        "body",
+        "expires_at",
+        "delivered_at",
+        "next_attempt",
+        "private_user",
+        "message_id",
+    },
+    "stat_correction": {
+        "id",
+        "season_id",
+        "game_id",
+        "kind",
+        "asset_id",
+        "field",
+        "value",
+        "author_id",
+        "reason",
+    },
     "schedule_coverage": {"competition_code", "refreshed_at", "window_start", "window_end", "source"},
+    "supervision": {"guild_id", "channel_id"},
+    "journal": {"season_id", "actor", "kind", "body"},
+    "preference": {"season_id", "manager_id", "kind", "name"},
+    "lineup_plan": {"season_id", "manager_id", "starts_at", "players"},
+    "result_issue": {"external_id", "series", "reason", "since"},
+    "manual_import": {"game_id", "author_id", "reason"},
     "league": {
-        "channel_id", "announcements_enabled",
+        "draft_at",
+        "draft_seconds",
+        "invite_digest",
+        "channel_id",
+        "announcements_enabled",
         "id",
         "guild_id",
         "name",
@@ -36,7 +87,7 @@ REQUIRED_SCHEMA_COLUMNS = {
         "max_managers",
     },
     "season": {"id", "league_id", "name", "scoring_rule_version"},
-    "manager": {"id", "league_id", "discord_user_id", "draft_position", "enrolled"},
+    "manager": {"id", "league_id", "discord_user_id", "draft_position", "enrolled", "excluded"},
     "pro_team": {"id", "competition_code", "external_id", "name", "active"},
     "pro_player": {"id", "external_id", "handle", "role", "active", "substitute"},
     "pro_player_team_history": {
@@ -58,8 +109,17 @@ REQUIRED_SCHEMA_COLUMNS = {
         "player_id",
         "team_id",
     },
-    "trade": {"id", "season_id", "proposer_manager_id", "recipient_manager_id", "status",
-              "created_at", "resolved_at"},
+    "trade": {
+        "id",
+        "season_id",
+        "proposer_manager_id",
+        "recipient_manager_id",
+        "status",
+        "sender_user",
+        "receiver_user",
+        "created_at",
+        "resolved_at",
+    },
     "trade_asset": {"trade_id", "from_manager_id", "player_id", "team_id"},
     "roster_asset": {
         "acquired_at",
@@ -71,7 +131,8 @@ REQUIRED_SCHEMA_COLUMNS = {
         "slot",
     },
     "roster_history": {
-        "acquired_role", "acquired_competition",
+        "acquired_role",
+        "acquired_competition",
         "id",
         "season_id",
         "manager_id",
@@ -109,9 +170,13 @@ def prepare_season() -> None:
         connection.execute(text("SELECT pg_advisory_xact_lock(20270115)"))
         connection.execute(text("SET LOCAL lock_timeout = '5s'"))
         if not connection.execute(text("SELECT to_regclass('fantasy.play_week')")).scalar():
-            connection.exec_driver_sql(Path(__file__).with_name("season_2027.sql").read_text(encoding="utf-8"))
+            connection.exec_driver_sql(
+                Path(__file__).with_name("season_2027.sql").read_text(encoding="utf-8")
+            )
         if not connection.execute(text("SELECT to_regclass('fantasy.operation_version')")).scalar():
             connection.exec_driver_sql(Path(__file__).with_name("operations.sql").read_text(encoding="utf-8"))
+        if not connection.execute(text("SELECT 1 FROM fantasy.operation_version WHERE version=2")).scalar():
+            connection.exec_driver_sql(Path(__file__).with_name("club.sql").read_text(encoding="utf-8"))
 
 
 def schema_is_ready() -> bool:
@@ -155,10 +220,7 @@ def schema_issues() -> list[str]:
             continue
         missing_columns = sorted(required_columns - actual[table_name])
         if missing_columns:
-            issues.append(
-                f"colonnes manquantes dans fantasy.{table_name}: "
-                + ", ".join(missing_columns)
-            )
+            issues.append(f"colonnes manquantes dans fantasy.{table_name}: " + ", ".join(missing_columns))
     return issues
 
 

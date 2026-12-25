@@ -9,6 +9,17 @@
 5. `/fantasy calendrier` affiche la semaine en cours ou la prochaine semaine datée pendant une pause. L’option `semaines:0` impose la semaine en cours et `semaines:1` affiche la suivante. Discord affiche les heures dans ton fuseau.
 6. Retrouve les points cumulés, les duels et ta contribution par poste dans `/fantasy classement`. L’option `journee` permet de revoir une semaine déjà verrouillée. Le classement reste provisoire tant que des manches sont attendues ou que la semaine est en cours.
 
+## Tester sans inscription
+
+`/fantasy club demo` simule une saison de 2 à 8 managers et de 1 à 52 journées. La draft en serpent, les compositions, les duels et le palmarès sont calculés en mémoire avec des données fictives. Les deux cartes PNG sont jointes au résultat privé. Cette commande ne crée aucune ligue ni notification.
+
+## Accès et préparation de la draft
+
+- Pour protéger une nouvelle ligue, active `prive` dans `/fantasy create`. Communique le numéro et le code aux invités. Ils utilisent `/fantasy join` avec `code`. Une ligue privée reste masquée aux non-inscrits. `/fantasy gestion ligue` permet de renouveler le code ou de rendre l’accès public.
+- Dans une ligue privée, active les annonces dans un salon dont les permissions Discord sont réservées aux participants avec `/fantasy gestion salon`. Le bot ne modifie pas les permissions du salon.
+- Programme la draft avec `/fantasy gestion programmer` en indiquant une date comme `15/01/2027 20:30` en heure de Paris. Les participants inscrits, y compris ceux qui arrivent après la programmation, reçoivent une invitation si les annonces et les MP sont disponibles. La valeur `annuler` retire la programmation. Si les conditions manquent à l’heure prévue, le bot annonce le report. Le propriétaire peut alors choisir un nouveau créneau.
+- Avec `/fantasy club favoris`, ajoute jusqu’à 15 joueurs ou équipes par ordre de préférence. À expiration du délai, le bot retient le premier choix libre et légal puis utilise la sélection automatique habituelle si aucun favori ne convient.
+
 ## Gérer son équipe
 
 Ouvre `/fantasy accueil` après la draft. Le tableau de bord privé indique ton rang, ton adversaire, la prochaine échéance et les alertes sur tes titulaires. Les boutons permettent de voir l’adversaire ou d’ouvrir le marché. Le menu donne accès aux autres vues.
@@ -23,6 +34,14 @@ Ouvre `/fantasy accueil` après la draft. Le tableau de bord privé indique ton 
 | Relire la saison | Les vues Records et Archives du bilan affichent les meilleures journées, les choix de draft les plus productifs, les points laissés sur le banc et les champions. L’option `page` parcourt les archives ou le détail des manches. |
 
 Le marché fonctionne sans budget ni file d’attente. La première transaction valide obtient la recrue. Un joueur remplace un joueur et une équipe remplace une équipe. Le poste libéré et la diversité des titulaires doivent rester valides. Une libération annule les offres en attente sur ce choix. Le joueur libéré est immédiatement disponible.
+
+Pendant le verrouillage, `/fantasy club plan` prépare la semaine suivante. Choisis un remplaçant par poste, répète la commande pour ajouter d’autres postes, ou consulte le plan sans argument. L’option `effacer` le réinitialise. Les changements ne sont appliqués que pendant la prochaine semaine ouverte, après vérification des titulaires, des disponibilités et de l’échéance. Le plan expire si la semaine passe sans fenêtre valide. Une opération manuelle sur l’effectif retire le plan restant.
+
+`/fantasy club carte` produit une carte PNG privée de ta composition ou des résultats d’une journée. Sans numéro de journée, la commande prend ton effectif actuel ou les derniers duels. Les résultats hebdomadaires sont aussi publiés dans le salon configuré avec une carte si le bot peut joindre des fichiers.
+
+Dans `/fantasy bilan`, les vues Mercato, Managers, Corrections et Notifications sont paginées. Les trois journaux conservent les actions avec l’identité de l’auteur au moment du mouvement. Le remplaçant hérite des points de la place. La boîte privée regroupe les annonces et tes événements personnels même si tes MP sont fermés. Les événements antérieurs à l’installation du journal ne sont pas reconstitués.
+
+La vue Pronostics estime les chances des prochains adversaires à partir des cinq dernières journées validées. On compare leurs scores de chaque journée, avec un demi-point pour une égalité et une victoire fictive de chaque côté pour limiter les extrêmes. Sans historique, le bot s’abstient. Le rappel avant verrouillage inclut ces estimations indicatives. Elles ne donnent aucun point.
 
 La simulation cherche la meilleure composition légale de chaque manager avec son effectif de chaque semaine. Elle affiche le gain possible et le général théorique sans modifier les points officiels.
 
@@ -59,7 +78,7 @@ Le calendrier accepte les BO1, BO3 et BO5, les pauses et les semaines où seuls 
 
 ## Duels, corrections et fin de saison
 
-Seules les journées validées alimentent le classement des confrontations. Une victoire vaut 3 points, un nul 1, une défaite ou une exemption 0. Le départage utilise la différence de points Fantasy dans les duels, puis les points marqués dans ces duels. En cas d’égalité complète, les managers partagent le titre. Le général aux points Fantasy reste consultable séparément.
+Seules les journées validées alimentent le classement des confrontations. Une victoire vaut 3 points, un nul 1 et une défaite 0. Le classement compare les points par duel joué, puis la différence moyenne et enfin les points Fantasy moyens par duel. Les exemptions sont exclues des trois calculs. Une place sans duel a une moyenne de zéro. En cas d’égalité complète, les managers partagent le titre. Le général aux points Fantasy reste consultable séparément.
 
 Une journée est figée après la fin de la semaine, avec les trois calendriers principaux à jour, les séries terminées, toutes les manches attendues importées et les effectifs complets. Les corrections suivantes sont réservées au propriétaire.
 
@@ -69,6 +88,8 @@ Une journée est figée après la fin de la semaine, avec les trois calendriers 
 4. Vérifie le classement puis choisis `valider` dans `/fantasy gestion saison`. Une journée rouverte reste provisoire jusqu’à cette validation explicite.
 5. Pour clôturer le split, choisis `terminer` avec confirmation une fois toutes les journées commencées validées. L’archivage est définitif. L’action `split` avec un nouveau nom rouvre les inscriptions en conservant les managers. Les choix repartent à zéro.
 
+À la revalidation, le bot met à jour le récapitulatif Discord et sa carte si le message est encore accessible. Sinon il publie un rectificatif. À la clôture du split, quatre distinctions honorifiques sont enregistrées dans les archives et annoncées dans le salon. Elles récompensent le titre en duel, le meilleur total Fantasy, la meilleure journée et le coaching le plus proche de la composition optimale sur la saison. Tous les ex æquo sont récompensés, sans ajouter de points.
+
 ## Organisation et notifications
 
 - Un manager peut utiliser `/fantasy quitter` avant la draft. Le propriétaire peut exclure un inscrit avant la draft, transférer la propriété à un autre manager ou confier la place d’un absent à un nouveau membre avec `/fantasy gestion manager`. Le successeur garde l’effectif et les points. Les offres en cours du manager remplacé sont annulées.
@@ -77,9 +98,13 @@ Une journée est figée après la fin de la semaine, avec les trois calendriers 
 - `/fantasy gestion salon` permet de choisir le salon courant ou de désactiver les annonces. Par défaut, le salon de lancement reçoit le début de la draft, les tours, un rappel dans les deux heures avant verrouillage et le bilan de la semaine avec duels, MVP et classement. Le bot doit pouvoir y écrire.
 - Avec les annonces activées, les alertes individuelles passent en message privé si Discord l’autorise. Elles signalent les titulaires hors effectif, annoncés remplaçants ou sans match identifié. Ces indications dépendent des effectifs publiés et des noms d’équipes du calendrier.
 
+- Une exclusion bloque la réinscription jusqu’à la levée de l’exclusion dans `/fantasy gestion manager`. Un administrateur du serveur peut utiliser `/fantasy_reprise` pour désigner un autre manager inscrit si Discord confirme l’absence du propriétaire. La reprise est journalisée.
+- Dans `/fantasy gestion ligue`, l’annulation confirmée retire une ligue abandonnée des listes, ferme les opérations et conserve ses historiques. Elle est définitive.
+- Un administrateur peut activer `/fantasy_alertes` dans son salon de supervision. Le bot signale une fois par jour et par ligue les imports en échec ou les manches rejetées depuis deux heures, les séries incomplètes après douze heures et les journées ouvertes six heures après leur fin. Le propriétaire retrouve ces alertes dans ses notifications.
+
 ## Exploitation
 
-Le bot utilise la connexion PostgreSQL `API_SQL`. La première synchronisation installe en transaction [le calendrier et les scores](../fonctions/fantasy/season_2027.sql), puis [les outils de gestion](../fonctions/fantasy/operations.sql). Les ligues, drafts et historiques existants sont conservés. Si le bot ne peut pas modifier le schéma, le propriétaire PostgreSQL doit appliquer les migrations manquantes dans cet ordre. Sur une **base vide uniquement**, installer d’abord [le socle minimal](../scripts/create_fantasy.sql).
+Le bot utilise la connexion PostgreSQL `API_SQL`. La première synchronisation installe en transaction [le calendrier et les scores](../fonctions/fantasy/season_2027.sql), [les outils de gestion](../fonctions/fantasy/operations.sql) et [l’extension de ligue](../fonctions/fantasy/club.sql). Les ligues, drafts et historiques existants sont conservés. Si le bot ne peut pas modifier le schéma, le propriétaire PostgreSQL doit appliquer les migrations manquantes dans cet ordre. Sur une **base vide uniquement**, installer d’abord [le socle minimal](../scripts/create_fantasy.sql).
 
 | Travail | Fréquence | Protection |
 | --- | --- | --- |
@@ -94,6 +119,17 @@ Les statistiques proviennent des feuilles de match Leaguepedia associées aux do
 - `/fantasy_db_status` vérifie les colonnes, les volumes et la dernière synchronisation de chaque tâche.
 - `/fantasy_update_db` relance les trois tâches, avec un délai de deux minutes entre deux tentatives manuelles.
 - Les seuils de disponibilité sont dans [leaguepedia.py](../fonctions/fantasy/providers/leaguepedia.py). Tant qu’un championnat est incomplet, le dernier ensemble validé est conservé. Sans effectifs disponibles, les inscriptions restent possibles.
+
+## Rattraper une manche manquante
+
+Chaque manche est importée séparément dans la transaction. Un rejet est isolé dans `fantasy.result_issue`. Les autres manches valides sont conservées. Pour une série terminée dont le nombre de manches est connu, l’exploitant disposant de la connexion PostgreSQL peut compléter les données communes à toutes les ligues.
+
+1. Lancer `python -m fonctions.fantasy.manual` pour lister les séries incomplètes et leurs numéros de manches déjà importés.
+2. Préparer un JSON UTF-8 d’après la feuille de match vérifiée, avec les clés `series` (identifiant externe), `number` (numéro de manche), `start` (date ISO 8601 avec fuseau), `duration` (secondes) et `teams` (deux objets).
+3. Pour chaque équipe, indiquer `id` exactement comme dans la liste des séries, les booléens `won` et `first_blood`, les entiers `barons`, `dragons`, `towers` et un tableau `players` de cinq joueurs. Chaque joueur doit avoir son `id` Leaguepedia exact, `role`, `kills`, `deaths`, `assists`, `cs`, `triple`, `quadra` et `penta`.
+4. Exécuter `python -m fonctions.fantasy.manual manche.json --auteur 123456 --motif "Feuille de match vérifiée"` avec son véritable identifiant Discord. Cette première exécution simule puis annule l’écriture. Contrôler les identifiants avant de relancer avec `--confirmer`.
+
+L’import conserve l’auteur et le motif. Une même série et un même numéro de manche ne peuvent pas être comptés deux fois au retour de la source. Pour modifier une statistique déjà présente dans une ligue, utiliser la correction locale dans Discord.
 
 ## Tests
 

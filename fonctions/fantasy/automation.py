@@ -1,4 +1,5 @@
 """Travaux persistants et indépendants, communs au démarrage et à la commande admin."""
+
 from __future__ import annotations
 
 import asyncio
@@ -27,7 +28,8 @@ def claim(kind, force):
     # La réservation expire même si le processus s'arrête pendant un appel HTTP.
     minutes = 2 if force else INTERVALS[kind]
     with transaction() as conn:
-        return conn.execute(text("""
+        return conn.execute(
+            text("""
             INSERT INTO fantasy.sync_job AS job (kind, last_attempt_at, source)
             VALUES (:kind, clock_timestamp(), 'leaguepedia-2027')
             ON CONFLICT (kind) DO UPDATE SET last_attempt_at=clock_timestamp(),
@@ -35,16 +37,22 @@ def claim(kind, force):
                     THEN job.last_success_at END
             WHERE job.last_attempt_at IS NULL OR job.last_attempt_at <= clock_timestamp()-:delay
             RETURNING last_attempt_at
-        """), dict(kind=kind, delay=timedelta(minutes=minutes))).scalar()
+        """),
+            dict(kind=kind, delay=timedelta(minutes=minutes)),
+        ).scalar()
 
 
 def finish(kind, token, error):
     with transaction() as conn:
-        conn.execute(text("""
+        conn.execute(
+            text("""
             UPDATE fantasy.sync_job SET last_error=:error,
+              failing_since=CASE WHEN :success THEN NULL ELSE coalesce(failing_since,clock_timestamp()) END,
               last_success_at=CASE WHEN :success THEN clock_timestamp() ELSE last_success_at END
             WHERE kind=:kind AND last_attempt_at=:token
-        """), dict(kind=kind, token=token, error=error, success=error is None))
+        """),
+            dict(kind=kind, token=token, error=error, success=error is None),
+        )
 
 
 async def run_job(kind):

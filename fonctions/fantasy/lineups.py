@@ -1,4 +1,5 @@
 """Gestion privée de l'effectif et historique à l'instant de clôture."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -7,6 +8,7 @@ from sqlalchemy import text
 
 from .calendar import Calendar, read_calendar
 from .database import transaction
+from .journal import record
 from .models import Competition, PlayerAsset, PlayerRole, RosterEntry, RosterSlot, TeamAsset
 from .roster import RosterValidationError, validate_final_roster
 from .service import FantasyServiceError, _current_season_row, _league_row
@@ -21,7 +23,8 @@ class Lineup:
 
 
 def _entries(conn, season_id, manager_id, cutoff):
-    rows = conn.execute(text("""
+    rows = conn.execute(
+        text("""
         SELECT h.slot,h.player_id,h.team_id,coalesce(h.acquired_role,dp.draft_role,p.role) AS role,p.handle,p.active,
                t.name, coalesce(t.competition_code,h.acquired_competition,dp.draft_competition,affiliation.competition_code) AS code,
                affiliation.valid_until
@@ -39,7 +42,9 @@ def _entries(conn, season_id, manager_id, cutoff):
         WHERE h.season_id=:season AND h.manager_id=:manager
           AND h.valid_from < :cutoff AND (h.valid_until IS NULL OR h.valid_until >= :cutoff)
         ORDER BY h.id
-    """), dict(season=season_id, manager=manager_id, cutoff=cutoff))
+    """),
+        dict(season=season_id, manager=manager_id, cutoff=cutoff),
+    )
     entries, unavailable = [], set()
     for r in rows:
         if not r.code:
@@ -58,16 +63,22 @@ def _entries(conn, season_id, manager_id, cutoff):
 
 
 def substitute(entries, name):
-    choices = [e.player for e in entries if e.slot == RosterSlot.BENCH
-               and e.player.handle.casefold() == name.strip().casefold()]
+    choices = [
+        e.player
+        for e in entries
+        if e.slot == RosterSlot.BENCH and e.player.handle.casefold() == name.strip().casefold()
+    ]
     if len(choices) != 1:
         raise FantasyServiceError("Choisis un remplaçant de ton banc avec `/fantasy roster`.")
     new = choices[0]
     slot = RosterSlot(new.role.value)
     old = next(e.player for e in entries if e.slot == slot)
     result = tuple(
-        RosterEntry(slot, player=new) if e.player == new else
-        RosterEntry(RosterSlot.BENCH, player=old) if e.player == old else e
+        RosterEntry(slot, player=new)
+        if e.player == new
+        else RosterEntry(RosterSlot.BENCH, player=old)
+        if e.player == old
+        else e
         for e in entries
     )
     try:
@@ -85,26 +96,35 @@ def _swap(conn, season, manager, old, new, deadline):
     if at >= deadline:
         raise FantasyServiceError("La semaine vient de se verrouiller. Aucun changement enregistré.")
     args = dict(season=season, manager=manager, at=at, ids=[old.player_id, new.player_id])
-    closed = conn.execute(text("""
+    closed = conn.execute(
+        text("""
         UPDATE fantasy.roster_history SET valid_until=:at
         WHERE season_id=:season AND manager_id=:manager AND valid_until IS NULL AND player_id=ANY(:ids)
-    """), args)
+    """),
+        args,
+    )
     if closed.rowcount != 2:
         raise FantasyServiceError("Historique incohérent, remplacement annulé.")
     # Libérer le poste avant de le réattribuer (index unique partiel).
     for player, slot, before in [(old, "BENCH", new.role.value), (new, new.role.value, "BENCH")]:
         args.update(player=player.player_id, slot=slot, before=before)
-        changed = conn.execute(text("""
+        changed = conn.execute(
+            text("""
             UPDATE fantasy.roster_asset SET slot=:slot
             WHERE season_id=:season AND manager_id=:manager AND player_id=:player AND slot=:before
-        """), args)
+        """),
+            args,
+        )
         if changed.rowcount != 1:
             raise FantasyServiceError("Effectif modifié entre-temps. Relance `/fantasy roster`.")
-        conn.execute(text("""
+        conn.execute(
+            text("""
             INSERT INTO fantasy.roster_history
                 (season_id,manager_id,player_id,slot,valid_from,reason,acquired_role,acquired_competition)
             VALUES (:season,:manager,:player,:slot,:at,'substitution',:role,:competition)
-        """), dict(args, role=player.role.value, competition=player.competition.value))
+        """),
+            dict(args, role=player.role.value, competition=player.competition.value),
+        )
 
 
 def ensure_open(week, season):
@@ -115,8 +135,10 @@ def ensure_open(week, season):
         )
     if week.stale or not week.matches or not week.deadline:
         raise FantasyServiceError("Calendrier en attente ou périmé. Vérifie `/fantasy calendrier`.")
-    if not season.starts_at or season.starts_at >= week.deadline or (
-        season.ends_at and season.ends_at <= week.now
+    if (
+        not season.starts_at
+        or season.starts_at >= week.deadline
+        or (season.ends_at and season.ends_at <= week.now)
     ):
         raise FantasyServiceError("La saison ne participe pas à cette journée.")
 
@@ -127,17 +149,23 @@ def get_lineup(*, league_id, guild_id, discord_user_id, promote=None, target=Non
         league = _league_row(conn, league_id, guild_id, for_update=edit)
         if league.status != "active":
             raise FantasyServiceError("Ton effectif sera prêt à la fin du draft.")
-        manager = conn.execute(text("""
+        manager = conn.execute(
+            text("""
             SELECT id FROM fantasy.manager WHERE league_id=:league AND discord_user_id=:user AND enrolled
-        """), dict(league=league_id, user=discord_user_id)).scalar()
+        """),
+            dict(league=league_id, user=discord_user_id),
+        ).scalar()
         if manager is None:
             raise FantasyServiceError("Tu ne participes pas à cette Fantasy.")
         if target and target != discord_user_id:
             if edit:
                 raise FantasyServiceError("Seul le propriétaire de cet effectif peut le modifier.")
-            manager = conn.execute(text("""
+            manager = conn.execute(
+                text("""
                 SELECT id FROM fantasy.manager WHERE league_id=:league AND discord_user_id=:user AND enrolled
-            """), dict(league=league_id, user=target)).scalar()
+            """),
+                dict(league=league_id, user=target),
+            ).scalar()
             if manager is None:
                 raise FantasyServiceError("Manager introuvable dans cette ligue.")
         season = _current_season_row(conn, league_id)
@@ -151,4 +179,9 @@ def get_lineup(*, league_id, guild_id, discord_user_id, promote=None, target=Non
             if new.player_id in unavailable:
                 raise FantasyServiceError("Ce joueur n'a plus d'équipe active.")
             _swap(conn, season.id, manager, old, new, week.deadline)
+            record(conn, season.id, discord_user_id, "mercato", f"{new.handle} remplace {old.handle}")
+            conn.execute(
+                text("DELETE FROM fantasy.lineup_plan WHERE season_id=:s AND manager_id=:m"),
+                dict(s=season.id, m=manager),
+            )
         return Lineup(entries, week, eligible, unavailable)

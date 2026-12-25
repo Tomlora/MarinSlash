@@ -3,6 +3,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from io import BytesIO
+from fonctions.fantasy import cards, management
+from fonctions.fantasy.service import get_league, FantasyServiceError
+from interactions import SlashCommandOption, OptionType
 
 import interactions
 from interactions import Extension, IntervalTrigger, SlashContext, Task, listen, slash_command
@@ -64,6 +68,41 @@ class FantasyAdmin(Extension):
         self.refresh_fantasy.start()
         await self.refresh_fantasy()
 
+    async def publish(self, notice, destination, targets):
+        mentions = interactions.AllowedMentions(users=targets[-1:])
+        if not notice.event_key.startswith(("recap:", "revision:")):
+            return await destination.send(notice.body, allowed_mentions=mentions)
+        image = None
+        old = None
+        try:
+            board, n, old = await asyncio.to_thread(events.recap_details, notice)
+            if board:
+                names = cards.names_for(self.bot, notice.guild_id, board)
+                image = await asyncio.to_thread(cards.results, board, n, names)
+        except Exception:
+            LOGGER.exception("Carte de résultats indisponible")
+
+        def payload():
+            args = dict(content=notice.body, allowed_mentions=mentions)
+            if image:
+                args["file"] = interactions.File(BytesIO(image), file_name="fantasy-resultats.png")
+            return args
+
+        if old:
+            try:
+                message = await destination.fetch_message(old, force=True)
+                if message:
+                    await message.edit(**payload(), attachments=[])
+                    return message
+            except (interactions.errors.NotFound, interactions.errors.Forbidden):
+                pass
+        try:
+            return await destination.send(**payload())
+        except interactions.errors.Forbidden:
+            if not image:
+                raise
+            return await destination.send(notice.body, allowed_mentions=mentions)
+
     @Task.create(IntervalTrigger(seconds=10))
     async def tick(self):
         if self.clock_lock.locked():
@@ -86,10 +125,8 @@ class FantasyAdmin(Extension):
                     targets = (
                         re.findall(r"<@(\d+)>", notice.body) if notice.event_key.startswith("pick:") else []
                     )
-                    await destination.send(
-                        notice.body, allowed_mentions=interactions.AllowedMentions(users=targets[-1:])
-                    )
-                    await asyncio.to_thread(events.delivered, notice)
+                    sent = await self.publish(notice, destination, targets)
+                    await asyncio.to_thread(events.delivered, notice, int(sent.id))
                 except interactions.errors.Forbidden:
                     LOGGER.info("Destination Fantasy inaccessible pour %s", notice.event_key)
                     await asyncio.to_thread(events.delivered, notice)
@@ -106,6 +143,61 @@ class FantasyAdmin(Extension):
                 await asyncio.to_thread(events.review_all)
             except Exception:
                 LOGGER.exception("Synchronisation Fantasy indisponible")
+
+    @slash_command(
+        name="fantasy_alertes",
+        description="Recevoir les incidents Fantasy dans ce salon",
+        default_member_permissions=interactions.Permissions.ADMINISTRATOR,
+        options=[
+            SlashCommandOption(name="activer", type=OptionType.BOOLEAN, description="Utiliser ce salon")
+        ],
+    )
+    async def supervise(self, ctx: SlashContext, activer: bool):
+        if not ctx.guild_id or not ctx.author.has_permission(interactions.Permissions.ADMINISTRATOR):
+            return await ctx.send("Action réservée aux administrateurs.", ephemeral=True)
+        await ctx.defer(ephemeral=True)
+        await ctx.send(
+            await asyncio.to_thread(
+                events.set_monitor, int(ctx.guild_id), int(ctx.channel_id) if activer else None
+            ),
+            ephemeral=True,
+        )
+
+    @slash_command(
+        name="fantasy_reprise",
+        description="Transférer une ligue dont le propriétaire a quitté le serveur",
+        default_member_permissions=interactions.Permissions.ADMINISTRATOR,
+        options=[
+            SlashCommandOption(
+                name="league_id", type=OptionType.INTEGER, description="Numéro de ligue", min_value=1
+            ),
+            SlashCommandOption(
+                name="manager", type=OptionType.USER, description="Manager inscrit et présent"
+            ),
+        ],
+    )
+    async def recover(self, ctx: SlashContext, league_id: int, manager):
+        if not ctx.guild_id or not ctx.author.has_permission(interactions.Permissions.ADMINISTRATOR):
+            return await ctx.send("Action réservée aux administrateurs.", ephemeral=True)
+        await ctx.defer(ephemeral=True)
+        try:
+            keys = dict(league_id=league_id, guild_id=int(ctx.guild_id))
+            league = await asyncio.to_thread(get_league, **keys)
+            old = league.owner_discord_id
+            if await self.bot.fetch_member(old, ctx.guild_id, force=True) is not None:
+                raise FantasyServiceError("Le propriétaire est toujours sur le serveur.")
+            new = await self.bot.fetch_member(manager.id, ctx.guild_id, force=True)
+            if not new or new.bot:
+                raise FantasyServiceError("Choisis un membre du serveur.")
+            body = await asyncio.to_thread(
+                management.recover, **keys, old_owner=old, successor=int(new.id), admin=int(ctx.author_id)
+            )
+        except FantasyServiceError as exc:
+            body = str(exc)
+        except Exception:
+            LOGGER.exception("Reprise indisponible")
+            body = "Vérification indisponible. Réessaie ultérieurement."
+        await ctx.send(body, ephemeral=True)
 
     @slash_command(
         name="fantasy_update_db",

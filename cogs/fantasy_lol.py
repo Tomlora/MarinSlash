@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import re
+from io import BytesIO
+from secrets import token_urlsafe
+from fonctions.fantasy import planning, cards, demo
 from collections import defaultdict
 
 import interactions
@@ -232,7 +235,19 @@ class FantasyLoL(Extension):
                 "Analyse",
                 choices={
                     key: panel.PAGES[key]
-                    for key in ("duels", "simulation", "equipe", "records", "manches", "archives")
+                    for key in (
+                        "duels",
+                        "simulation",
+                        "equipe",
+                        "records",
+                        "manches",
+                        "archives",
+                        "mercato",
+                        "managers",
+                        "corrections",
+                        "notifications",
+                        "pronostics",
+                    )
                 },
             ),
             option("journee", "Dernière par défaut", OptionType.INTEGER, required=False, min_value=1),
@@ -260,6 +275,7 @@ class FantasyLoL(Extension):
                 "Opération",
                 choices={
                     "exclure": "Exclure avant le draft",
+                    "reintegrer": "Lever une exclusion",
                     "remplacer": "Confier la place à un autre membre",
                     "transferer": "Transférer la propriété",
                 },
@@ -487,6 +503,160 @@ class FantasyLoL(Extension):
     async def fantasy_swap(self, ctx: SlashContext, league_id: int, joueur: str):
         await self._lineup(ctx, league_id, joueur)
 
+    club = fantasy.group("club", "Outils des managers")
+
+    @club.subcommand(
+        "plan",
+        sub_cmd_description="Préparer la semaine suivante",
+        options=[
+            league_option(),
+            option("joueur", "Joueur du banc", autocomplete=True, required=False),
+            option("effacer", "Réinitialiser", OptionType.BOOLEAN, required=False),
+        ],
+    )
+    async def prepare(self, ctx: SlashContext, league_id: int, joueur: str = None, effacer: bool = False):
+        await self._run(ctx, planning.plan, **self._trade_args(ctx, league_id), name=joueur, clear=effacer)
+
+    @club.subcommand(
+        "favoris",
+        sub_cmd_description="Priorités de draft",
+        options=[
+            league_option(),
+            option(
+                "action",
+                "Opération",
+                choices={"liste": "Voir", "ajouter": "Ajouter", "retirer": "Retirer", "vider": "Vider"},
+            ),
+            option("type", "Type", choices={"player": "Joueur", "team": "Équipe"}, required=False),
+            option("nom", "Nom exact", autocomplete=True, required=False),
+        ],
+    )
+    async def favorites(
+        self, ctx: SlashContext, league_id: int, action: str, type: str = "player", nom: str = None
+    ):
+        await self._run(
+            ctx,
+            planning.preference,
+            **self._trade_args(ctx, league_id),
+            action=action,
+            kind=type or "player",
+            name=nom,
+        )
+
+    @favorites.autocomplete("nom")
+    async def favorite_names(self, ctx: interactions.AutocompleteContext):
+        await ctx.send(
+            await asyncio.to_thread(insights.player_search, ctx.input_text, ctx.kwargs.get("type") == "team")
+        )
+
+    @gestion.subcommand(
+        "programmer",
+        sub_cmd_description="Fixer la draft",
+        options=[
+            league_option(),
+            option("date", "JJ/MM/AAAA HH:MM (Paris) ou annuler"),
+            option("secondes", "Délai", OptionType.INTEGER, min_value=30, max_value=1800, required=False),
+        ],
+    )
+    async def schedule(self, ctx: SlashContext, league_id: int, date: str, secondes: int = 120):
+        await self._run(
+            ctx,
+            planning.schedule,
+            **self._trade_args(ctx, league_id),
+            date=date,
+            seconds=secondes or 120,
+            channel=int(ctx.channel_id),
+        )
+
+    @gestion.subcommand(
+        "ligue",
+        sub_cmd_description="Accès ou annulation",
+        options=[
+            league_option(),
+            option(
+                "action",
+                "Choix",
+                choices={
+                    "prive": "Générer un code",
+                    "public": "Accès public",
+                    "supprimer": "Annuler la ligue",
+                },
+            ),
+            option("confirmer", "Pour annuler", OptionType.BOOLEAN, required=False),
+        ],
+    )
+    async def access(self, ctx: SlashContext, league_id: int, action: str, confirmer: bool = False):
+        if action == "supprimer" and not confirmer:
+            return await ctx.send(
+                "L’annulation ferme la ligue définitivement. Confirme pour continuer.", ephemeral=True
+            )
+        await self._run(ctx, management.manage, **self._trade_args(ctx, league_id), action=action)
+
+    @club.subcommand(
+        "carte",
+        sub_cmd_description="Carte à partager",
+        options=[
+            league_option(),
+            option("vue", "Carte", choices={"equipe": "Mon équipe", "resultats": "Résultats"}),
+            option("journee", "Journée jouée", OptionType.INTEGER, required=False, min_value=1),
+        ],
+    )
+    async def card(self, ctx: SlashContext, league_id: int, vue: str, journee: int = None):
+        await ctx.defer(ephemeral=True)
+        try:
+            keys = self._trade_args(ctx, league_id)
+            board = await asyncio.to_thread(standings, **keys)
+            if vue == "resultats":
+                names = cards.names_for(self.bot, ctx.guild_id, board)
+                data = await asyncio.to_thread(cards.results, board, journee or len(board.rounds), names)
+            else:
+                if journee:
+                    if not 1 <= journee <= len(board.rounds):
+                        raise FantasyServiceError("Journée introuvable.")
+                    mid = next((m for m, u in board.users.items() if u == int(ctx.author_id)), None)
+                    assets = board.rounds[journee - 1][0].data.get(str(mid))
+                    if not assets:
+                        raise FantasyServiceError("Aucune composition disponible.")
+                else:
+                    assets = cards.lineup_assets(await asyncio.to_thread(get_lineup, **keys))
+                data = await asyncio.to_thread(
+                    cards.composition,
+                    board.name,
+                    ctx.author.display_name,
+                    assets,
+                    f"JOURNÉE {journee}" if journee else "COMPOSITION",
+                )
+            await ctx.send(
+                file=interactions.File(BytesIO(data), file_name=f"fantasy-{vue}.png"), ephemeral=True
+            )
+        except Exception as exc:
+            await self._error(ctx, exc)
+
+    @club.subcommand(
+        "demo",
+        sub_cmd_description="Simuler une saison fictive",
+        options=[
+            option("managers", "Participants", OptionType.INTEGER, min_value=2, max_value=8, required=False),
+            option("journees", "Journées", OptionType.INTEGER, min_value=1, max_value=52, required=False),
+        ],
+    )
+    async def simulation(self, ctx: SlashContext, managers: int = 4, journees: int = 6):
+        await ctx.defer(ephemeral=True)
+        board, names, body = await asyncio.to_thread(demo.simulate, managers or 4, journees or 6)
+        image = await asyncio.to_thread(cards.results, board, len(board.rounds), names)
+        team = await asyncio.to_thread(
+            cards.composition, board.name, names[1], board.rounds[-1][0].data["1"], "DÉMO"
+        )
+        await ctx.send(
+            body,
+            files=[
+                interactions.File(BytesIO(image), file_name="duels.png"),
+                interactions.File(BytesIO(team), file_name="equipe.png"),
+            ],
+            ephemeral=True,
+        )
+
+    @prepare.autocomplete("joueur")
     @fantasy_swap.autocomplete("joueur")
     async def bench_choices(self, ctx: interactions.AutocompleteContext):
         try:
@@ -731,8 +901,8 @@ class FantasyLoL(Extension):
             "+2 dès 10 kills ou 10 assistances.\n"
             "Équipe · +2 victoire, +2 baron, +1 dragon, +1 tour, +2 premier sang, +2 victoire en moins de 30 min.\n"
             "**Titre de la saison**\n"
-            "Duels validés · victoire 3, nul 1, défaite ou exemption 0. En cas d’égalité, on compare "
-            "la différence puis les points marqués en duel. Si l’égalité persiste, le titre est partagé.\n"
+            "Victoire 3, nul 1, défaite 0. Classement par duel joué, hors exemptions. Départage par "
+            "écart moyen puis points moyens. Si l’égalité persiste, le titre est partagé.\n"
             "`/fantasy accueil` · `/fantasy calendrier` · `/fantasy classement` · `/fantasy bilan`",
             ephemeral=True,
         )
@@ -771,6 +941,7 @@ class FantasyLoL(Extension):
                     SlashCommandChoice(name="Normalisé", value="normalized"),
                 ],
             ),
+            option("prive", "Accès par code", OptionType.BOOLEAN, required=False),
         ],
     )
     async def fantasy_create(
@@ -780,7 +951,9 @@ class FantasyLoL(Extension):
         max_managers: int = 8,
         saison: str = "Saison 2027",
         scoring: str = "classic_sum",
+        prive: bool = False,
     ):
+        code = token_urlsafe(12) if prive else None
         await ctx.defer(ephemeral=True)
         try:
             league = await asyncio.to_thread(
@@ -791,6 +964,7 @@ class FantasyLoL(Extension):
                 season_name=saison or "Saison 2027",
                 max_managers=max_managers or 8,
                 scoring_mode=scoring or "classic_sum",
+                invite=code,
             )
         except Exception as exc:
             return await self._error(ctx, exc)
@@ -800,7 +974,12 @@ class FantasyLoL(Extension):
             f"ID : `{league.league_id}`\n"
             f"Saison : **{league.season_name}**\n"
             f"Managers : **1/{league.max_managers}**\n"
-            f"Tu es inscrit. Invite les autres avec `/fantasy join league_id:{league.league_id}`.",
+            f"Tu es inscrit. Invite les autres avec `/fantasy join league_id:{league.league_id}`."
+            + (
+                f"\nCode privé à transmettre · `{code}`\nChoisis un salon privé avec /fantasy gestion salon pour les annonces."
+                if code
+                else ""
+            ),
             ephemeral=True,
         )
 
@@ -814,15 +993,17 @@ class FantasyLoL(Extension):
                 type=OptionType.INTEGER,
                 required=True,
                 min_value=1,
-            )
+            ),
+            option("code", "Code d’invitation", required=False),
         ],
     )
-    async def fantasy_join(self, ctx: SlashContext, league_id: int):
+    async def fantasy_join(self, ctx: SlashContext, league_id: int, code: str = None):
         await ctx.defer(ephemeral=True)
         try:
             league = await asyncio.to_thread(
                 join_league,
                 league_id=int(league_id),
+                code=code,
                 guild_id=self._guild_id(ctx),
                 discord_user_id=int(ctx.author_id),
             )
@@ -852,7 +1033,7 @@ class FantasyLoL(Extension):
         await ctx.defer(ephemeral=True)
         try:
             league = await asyncio.to_thread(
-                get_league, league_id=int(league_id), guild_id=self._guild_id(ctx)
+                get_league, league_id=int(league_id), guild_id=self._guild_id(ctx), viewer=int(ctx.author_id)
             )
         except Exception as exc:
             return await self._error(ctx, exc)
@@ -894,7 +1075,7 @@ class FantasyLoL(Extension):
         ],
     )
     async def fantasy_draft_start(self, ctx: SlashContext, league_id: int, secondes: int = 120):
-        await ctx.defer(ephemeral=False)
+        await ctx.defer(ephemeral=True)
         try:
             board = await asyncio.to_thread(
                 start_draft,
@@ -905,7 +1086,7 @@ class FantasyLoL(Extension):
                 channel_id=int(ctx.channel_id),
             )
         except Exception as exc:
-            return await self._error(ctx, exc, ephemeral=False)
+            return await self._error(ctx, exc, ephemeral=True)
 
         ordered = [manager for manager in board.league.managers if manager.draft_position is not None]
         ordered.sort(key=lambda manager: int(manager.draft_position))
@@ -917,7 +1098,7 @@ class FantasyLoL(Extension):
             "Le round 2 utilisera l'ordre inverse, puis ainsi de suite.\n\n"
             f"🎯 Premier choix · {next_text} · sélection automatique après {secondes or 120} s",
             allowed_mentions=interactions.AllowedMentions.none(),
-            ephemeral=False,
+            ephemeral=True,
         )
 
     @fantasy.subcommand(
@@ -962,7 +1143,10 @@ class FantasyLoL(Extension):
                 asset_name=nom,
             )
             board = await asyncio.to_thread(
-                get_draft_board, league_id=int(league_id), guild_id=self._guild_id(ctx)
+                get_draft_board,
+                league_id=int(league_id),
+                guild_id=self._guild_id(ctx),
+                viewer=int(ctx.author_id),
             )
         except Exception as exc:
             return await self._error(ctx, exc)
@@ -999,7 +1183,10 @@ class FantasyLoL(Extension):
         await ctx.defer(ephemeral=True)
         try:
             board = await asyncio.to_thread(
-                get_draft_board, league_id=int(league_id), guild_id=self._guild_id(ctx)
+                get_draft_board,
+                league_id=int(league_id),
+                guild_id=self._guild_id(ctx),
+                viewer=int(ctx.author_id),
             )
         except Exception as exc:
             return await self._error(ctx, exc)
@@ -1053,6 +1240,7 @@ class FantasyLoL(Extension):
                 self._guild_id(ctx),
                 ctx.kwargs["type"],
                 ctx.input_text,
+                viewer=int(ctx.author_id),
             )
         except (KeyError, ValueError, TypeError):
             choices = []

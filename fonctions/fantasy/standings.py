@@ -7,6 +7,10 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import product
+from fractions import Fraction
+from datetime import timedelta
+from .journal import record, announce
+from .service import check_view
 
 from sqlalchemy import text
 
@@ -71,7 +75,36 @@ def duel_table(users, rounds):
 
 
 def tie_break(row):
-    return row[0], row[5], row[6]
+    # Une exemption ne doit pas réduire les chances de titre dans un cycle partiel.
+    played = sum(row[1:4]) or 1
+    return tuple(Fraction(round(row[i] * 1000), 1000 * played) for i in (0, 5, 6))
+
+
+def awards(board):
+    """Distinctions partagées en cas d'égalité, sans bonus de points."""
+    top = dict(board.totals)
+    peaks, missed = {}, {}
+    for week, _ in board.rounds:
+        for mid, assets in week.data.items():
+            user = board.users[int(mid)]
+            score = round(sum(a["score"] for a in assets if a["slot"] != "BENCH"), 3)
+            peaks[user] = max(score, peaks.get(user, score))
+            optimal = sum(a["score"] for a in best_lineup(assets))
+            missed[user] = round(missed.get(user, 0) + optimal - score, 3)
+
+    def leaders(values):
+        return [u for u, v in values.items() if v == max(values.values())]
+
+    return {
+        "Champion des duels": [u for u, r in board.table if tie_break(r) == tie_break(board.table[0][1])],
+        "Meilleur total Fantasy": leaders(top),
+        "Record sur une journée": leaders(peaks),
+        "Coach · minimum de points perdus sur le banc": leaders({u: -v for u, v in missed.items()}),
+    }
+
+
+def medals(prizes, label=lambda u: f"<@{u}>"):
+    return "\n".join(f"🏅 {title} · " + " et ".join(map(label, people)) for title, people in prizes.items())
 
 
 def best_lineup(assets):
@@ -283,9 +316,11 @@ def _build(conn, league, season, viewer=None, *, save=False, close=None):
 def standings(*, league_id, guild_id, discord_user_id=None):
     with transaction() as conn:
         conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+        league = _league_row(conn, league_id, guild_id)
+        check_view(conn, league, discord_user_id)
         return _build(
             conn,
-            _league_row(conn, league_id, guild_id),
+            league,
             _current_season_row(conn, league_id),
             discord_user_id,
         )
@@ -312,6 +347,12 @@ def finalize(*, league_id, guild_id, discord_user_id, action, number=None):
             )
             if not result.rowcount:
                 raise FantasyServiceError("Cette journée n’est pas clôturée.")
+            record(conn, season.id, discord_user_id, "corrections", f"J{number} rouverte")
+            conn.execute(
+                text("""UPDATE fantasy.notice SET expires_at=now() WHERE season_id=:s
+                AND (event_key=:key OR event_key LIKE :pattern) AND delivered_at IS NULL"""),
+                dict(s=season.id, key=f"recap:{number}", pattern=f"revision:{number}:%"),
+            )
             return "Journée rouverte. Elle reste provisoire jusqu’à validation manuelle."
         calendar = read_calendar(conn)
         if calendar.stale or calendar.backup:
@@ -321,7 +362,24 @@ def finalize(*, league_id, guild_id, discord_user_id, action, number=None):
         if action == "valider":
             if not number:
                 raise FantasyServiceError("Indique la journée à valider.")
-            _build(conn, league, season, close=number)
+            reopened = conn.execute(
+                text("""SELECT reopened_by FROM fantasy.round_report
+                WHERE season_id=:s AND number=:n AND closed_at IS NULL"""),
+                dict(s=season.id, n=number),
+            ).scalar()
+            board = _build(conn, league, season, close=number)
+            revision = record(conn, season.id, discord_user_id, "corrections", f"J{number} validée")
+            if reopened:
+                from .insights import recap
+
+                announce(
+                    conn,
+                    league,
+                    season,
+                    f"revision:{number}:{revision}",
+                    "✏️ **Résultats corrigés**\n" + recap(board, number - 1),
+                    calendar.now + timedelta(days=7),
+                )
             return f"Journée {number} figée."
         if action != "terminer":
             raise FantasyServiceError("Action inconnue.")
@@ -329,7 +387,16 @@ def finalize(*, league_id, guild_id, discord_user_id, action, number=None):
         if not board.rounds or not all(w.closed for w, _ in board.rounds):
             raise FantasyServiceError("Toutes les journées commencées doivent être clôturées.")
         winners = [u for u, row in board.table if tie_break(row) == tie_break(board.table[0][1])]
-        summary = dict(champions=winners, table=board.table, totals=board.totals)
+        prizes = awards(board)
+        summary = dict(champions=winners, table=board.table, totals=board.totals, awards=prizes)
+        announce(
+            conn,
+            league,
+            season,
+            "awards",
+            f"🏆 **{season.name} · Palmarès**\n" + medals(prizes),
+            calendar.now + timedelta(days=30),
+        )
         conn.execute(
             text("""
             INSERT INTO fantasy.season_archive (season_id,summary) VALUES (:id,CAST(:data AS jsonb))
@@ -386,5 +453,12 @@ def correct(*, league_id, guild_id, discord_user_id, game, asset, field, value, 
                 author=discord_user_id,
                 reason=reason.strip(),
             ),
+        )
+        record(
+            conn,
+            season.id,
+            discord_user_id,
+            "corrections",
+            f"Manche nº {game} · {item['name']} · {field} → {value} · {reason.strip()}",
         )
         return "Correction enregistrée pour cette ligue. Le classement tient compte de la nouvelle valeur."

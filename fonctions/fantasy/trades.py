@@ -1,4 +1,5 @@
 """Échanges 1 contre 1. Toutes les mutations utilisent le verrou de la ligue."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -8,6 +9,8 @@ from sqlalchemy import text
 
 from .calendar import read_calendar
 from .database import transaction
+from .journal import record, inbox
+from .service import check_view
 from .lineups import _entries, ensure_open
 from .models import RosterEntry, RosterSlot
 from .roster import RosterValidationError, choose_initial_roster, validate_final_roster
@@ -35,9 +38,12 @@ def _token(entry):
 
 
 def _find(entries, value):
-    matches = [e for e in entries if value in (_key(e), _token(e)) or (
-        isinstance(value, str) and value.strip().casefold() == _name(e).casefold()
-    )]
+    matches = [
+        e
+        for e in entries
+        if value in (_key(e), _token(e))
+        or (isinstance(value, str) and value.strip().casefold() == _name(e).casefold())
+    ]
     if len(matches) != 1:
         raise FantasyServiceError("Choisis un seul joueur ou une seule équipe dans chaque effectif.")
     return matches[0]
@@ -45,8 +51,7 @@ def _find(entries, value):
 
 def _after(entries, outgoing, incoming, unavailable):
     # Priorité aux titulaires en place. Un poste libéré peut être repris par le banc.
-    result = [RosterEntry(e.slot, incoming.player, incoming.team) if e == outgoing else e
-              for e in entries]
+    result = [RosterEntry(e.slot, incoming.player, incoming.team) if e == outgoing else e for e in entries]
     try:
         validate_final_roster(result)
     except RosterValidationError:
@@ -59,8 +64,10 @@ def _after(entries, outgoing, incoming, unavailable):
             raise FantasyServiceError(
                 "Échange impossible. Chaque effectif doit garder les cinq postes et deux championnats titulaires."
             ) from exc
-    if any(e.player and e.player.player_id in unavailable and e.slot != RosterSlot.BENCH
-           and e not in entries for e in result):
+    if any(
+        e.player and e.player.player_id in unavailable and e.slot != RosterSlot.BENCH and e not in entries
+        for e in result
+    ):
         raise FantasyServiceError("Ce changement titulariserait un joueur hors effectif.")
     return result
 
@@ -76,9 +83,12 @@ def _plan(conn, season, week, managers, values):
     if x.player and (x.player.player_id in absent[a] or y.player.player_id in absent[b]):
         raise FantasyServiceError("Un des joueurs n’est plus actif.")
     if x.team:
-        active = conn.execute(text("""
+        active = conn.execute(
+            text("""
             SELECT count(*) FROM fantasy.pro_team WHERE id=ANY(:ids) AND active
-        """), dict(ids=[x.team.team_id, y.team.team_id])).scalar_one()
+        """),
+            dict(ids=[x.team.team_id, y.team.team_id]),
+        ).scalar_one()
         if active != 2:
             raise FantasyServiceError("Une des équipes n’est plus active.")
     after = {a: _after(entries[a], x, y, absent[a]), b: _after(entries[b], y, x, absent[b])}
@@ -117,26 +127,56 @@ def propose(*, league_id, guild_id, discord_user_id, recipient, offered, request
         week = _window(conn, season)
         a, b = ids[discord_user_id], ids[recipient]
         x, y, _, _ = _plan(conn, season, week, (a, b), {a: offered, b: requested})
-        duplicate = conn.execute(text("""
+        duplicate = conn.execute(
+            text("""
             SELECT t.id FROM fantasy.trade t
             JOIN fantasy.trade_asset x ON x.trade_id=t.id AND x.from_manager_id=:a
             JOIN fantasy.trade_asset y ON y.trade_id=t.id AND y.from_manager_id=:b
             WHERE t.season_id=:season AND t.status='pending' AND t.created_at>=:start
               AND (x.player_id=:xp OR x.team_id=:xt) AND (y.player_id=:yp OR y.team_id=:yt)
-        """), dict(a=a, b=b, season=season.id, start=week.start, xp=_key(x)[0], xt=_key(x)[1],
-                   yp=_key(y)[0], yt=_key(y)[1])).scalar()
+        """),
+            dict(
+                a=a,
+                b=b,
+                season=season.id,
+                start=week.start,
+                xp=_key(x)[0],
+                xt=_key(x)[1],
+                yp=_key(y)[0],
+                yt=_key(y)[1],
+            ),
+        ).scalar()
         if duplicate:
             raise FantasyServiceError(f"Cette offre existe déjà (nº {duplicate}).")
-        trade = conn.execute(text("""
-            INSERT INTO fantasy.trade (season_id,proposer_manager_id,recipient_manager_id,created_at)
-            VALUES (:season,:a,:b,:at) RETURNING id
-        """), dict(season=season.id, a=a, b=b, at=_time(conn, week.deadline))).scalar_one()
-        conn.execute(text("""
+        trade = conn.execute(
+            text("""
+            INSERT INTO fantasy.trade (season_id,proposer_manager_id,recipient_manager_id,created_at,sender_user,receiver_user)
+            VALUES (:season,:a,:b,:at,:sender,:receiver) RETURNING id
+        """),
+            dict(
+                season=season.id,
+                a=a,
+                b=b,
+                sender=discord_user_id,
+                receiver=recipient,
+                at=_time(conn, week.deadline),
+            ),
+        ).scalar_one()
+        conn.execute(
+            text("""
             INSERT INTO fantasy.trade_asset (trade_id,from_manager_id,player_id,team_id)
             VALUES (:trade,:manager,:player,:team)
-        """), [dict(trade=trade, manager=m, player=_key(e)[0], team=_key(e)[1])
-               for m, e in ((a, x), (b, y))])
+        """),
+            [dict(trade=trade, manager=m, player=_key(e)[0], team=_key(e)[1]) for m, e in ((a, x), (b, y))],
+        )
         _time(conn, week.deadline)
+        inbox(
+            conn,
+            season.id,
+            f"offer:{trade}",
+            f"Offre nº {trade} de <@{discord_user_id}> · {_name(x)} contre {_name(y)}",
+            recipient,
+        )
         return Offer(trade, _name(x), _name(y), week.deadline)
 
 
@@ -148,19 +188,26 @@ def _transfer(conn, season, before, after, at, reason="trade"):
             if entry in after[manager]:
                 continue
             player, team = _key(entry)
-            args = dict(season=season, manager=manager, player=player, team=team,
-                        slot=entry.slot.value, at=at)
-            row = conn.execute(text("""
+            args = dict(
+                season=season, manager=manager, player=player, team=team, slot=entry.slot.value, at=at
+            )
+            row = conn.execute(
+                text("""
                 DELETE FROM fantasy.roster_asset
                 WHERE season_id=:season AND manager_id=:manager AND slot=:slot
                   AND (player_id=:player OR team_id=:team)
                 RETURNING acquired_at
-            """), args).one_or_none()
-            closed = conn.execute(text("""
+            """),
+                args,
+            ).one_or_none()
+            closed = conn.execute(
+                text("""
                 UPDATE fantasy.roster_history SET valid_until=:at
                 WHERE season_id=:season AND manager_id=:manager AND slot=:slot AND valid_until IS NULL
                   AND (player_id=:player OR team_id=:team)
-            """), args)
+            """),
+                args,
+            )
             if not row or closed.rowcount != 1:
                 raise FantasyServiceError("Effectif modifié entre-temps. Échange annulé.")
             acquired[manager, player, team] = row.acquired_at
@@ -169,20 +216,35 @@ def _transfer(conn, season, before, after, at, reason="trade"):
         for entry in entries:
             if entry not in before[manager]:
                 player, team = _key(entry)
-                changes.append(dict(season=season, manager=manager, player=player, team=team,
-                                    slot=entry.slot.value, at=at, reason=reason,
-                                    role=entry.player.role.value if entry.player else None,
-                                    code=entry.player.competition.value if entry.player else None,
-                                    acquired=acquired.get((manager, player, team), at)))
-    conn.execute(text("""
+                changes.append(
+                    dict(
+                        season=season,
+                        manager=manager,
+                        player=player,
+                        team=team,
+                        slot=entry.slot.value,
+                        at=at,
+                        reason=reason,
+                        role=entry.player.role.value if entry.player else None,
+                        code=entry.player.competition.value if entry.player else None,
+                        acquired=acquired.get((manager, player, team), at),
+                    )
+                )
+    conn.execute(
+        text("""
         INSERT INTO fantasy.roster_asset (season_id,manager_id,player_id,team_id,slot,acquired_at)
         VALUES (:season,:manager,:player,:team,:slot,:acquired)
-    """), changes)
-    conn.execute(text("""
+    """),
+        changes,
+    )
+    conn.execute(
+        text("""
         INSERT INTO fantasy.roster_history
             (season_id,manager_id,player_id,team_id,slot,valid_from,reason,acquired_role,acquired_competition)
         VALUES (:season,:manager,:player,:team,:slot,:at,:reason,:role,:code)
-    """), changes)
+    """),
+        changes,
+    )
 
 
 def resolve(*, league_id, guild_id, discord_user_id, trade_id, action):
@@ -190,9 +252,12 @@ def resolve(*, league_id, guild_id, discord_user_id, trade_id, action):
         raise FantasyServiceError("Action inconnue.")
     with transaction() as conn:
         season, ids = _context(conn, league_id, guild_id, discord_user_id, edit=True)
-        t = conn.execute(text("""
+        t = conn.execute(
+            text("""
             SELECT * FROM fantasy.trade WHERE id=:trade AND season_id=:season FOR UPDATE
-        """), dict(trade=trade_id, season=season.id)).first()
+        """),
+            dict(trade=trade_id, season=season.id),
+        ).first()
         if not t or ids[discord_user_id] != (
             t.proposer_manager_id if action == "cancelled" else t.recipient_manager_id
         ):
@@ -203,9 +268,12 @@ def resolve(*, league_id, guild_id, discord_user_id, trade_id, action):
         if not week.deadline or not week.start <= t.created_at < week.deadline or week.locked:
             raise FantasyServiceError("Cette offre a expiré à la clôture de sa journée.")
         a, b = t.proposer_manager_id, t.recipient_manager_id
-        rows = conn.execute(text("""
+        rows = conn.execute(
+            text("""
             SELECT from_manager_id, player_id, team_id FROM fantasy.trade_asset WHERE trade_id=:trade
-        """), dict(trade=trade_id)).all()
+        """),
+            dict(trade=trade_id),
+        ).all()
         values = {r.from_manager_id: (r.player_id, r.team_id) for r in rows}
         if len(rows) != 2 or set(values) != {a, b} or not {a, b} <= set(ids.values()):
             raise FantasyServiceError("Offre invalide. Seuls les échanges 1 contre 1 sont possibles.")
@@ -213,30 +281,57 @@ def resolve(*, league_id, guild_id, discord_user_id, trade_id, action):
             x, y, before, after = _plan(conn, season, week, (a, b), values)
             at = _time(conn, week.deadline)
             _transfer(conn, season.id, before, after, at)
-            conn.execute(text("""
+            conn.execute(
+                text("DELETE FROM fantasy.lineup_plan WHERE season_id=:s AND manager_id IN (:a,:b)"),
+                dict(s=season.id, a=a, b=b),
+            )
+            record(
+                conn,
+                season.id,
+                t.sender_user or discord_user_id,
+                "mercato",
+                f"{_name(x)} ↔ {_name(y)} de <@{discord_user_id}>",
+            )
+            conn.execute(
+                text("""
                 UPDATE fantasy.trade SET status='invalidated', resolved_at=:at
                 WHERE season_id=:season AND status='pending' AND id<>:trade AND id IN (
                     SELECT trade_id FROM fantasy.trade_asset
                     WHERE player_id=ANY(:players) OR team_id=ANY(:teams)
                 )
-            """), dict(at=at, season=season.id, trade=trade_id,
-                       players=[e.player.player_id for e in (x, y) if e.player],
-                       teams=[e.team.team_id for e in (x, y) if e.team]))
-        conn.execute(text("""
+            """),
+                dict(
+                    at=at,
+                    season=season.id,
+                    trade=trade_id,
+                    players=[e.player.player_id for e in (x, y) if e.player],
+                    teams=[e.team.team_id for e in (x, y) if e.team],
+                ),
+            )
+        conn.execute(
+            text("""
             UPDATE fantasy.trade SET status=:action, resolved_at=clock_timestamp() WHERE id=:trade
-        """), dict(action=action, trade=trade_id))
+        """),
+            dict(action=action, trade=trade_id),
+        )
+        outcome = {"accepted": "acceptée", "declined": "refusée", "cancelled": "annulée"}[action]
+        for user in (t.sender_user, t.receiver_user):
+            if user:
+                inbox(conn, season.id, f"resolve:{trade_id}:{user}", f"Offre nº {trade_id} {outcome}", user)
         _time(conn, week.deadline)
 
 
 def expire_offers():
     """Rattrapage après arrêt du bot. La décision revérifie aussi l'heure en direct."""
     with transaction() as conn:
-        conn.execute(text("""
+        conn.execute(
+            text("""
             UPDATE fantasy.trade t SET status='invalidated', resolved_at=w.locks_at
             FROM fantasy.play_week w WHERE t.status='pending'
               AND t.created_at>=w.starts_at AND t.created_at<w.ends_at
               AND w.locks_at<=clock_timestamp()
-        """))
+        """)
+        )
 
 
 def asset_choices(*, league_id, guild_id, discord_user_id, owner, search):
@@ -244,7 +339,8 @@ def asset_choices(*, league_id, guild_id, discord_user_id, owner, search):
         season, ids = _context(conn, league_id, guild_id, discord_user_id)
         if owner not in ids:
             return []
-        rows = conn.execute(text("""
+        rows = conn.execute(
+            text("""
             SELECT a.player_id, a.team_id, coalesce(p.handle,t.name) AS name,
                    coalesce(dp.draft_role,p.role,'Équipe') AS role
             FROM fantasy.roster_asset a
@@ -254,18 +350,26 @@ def asset_choices(*, league_id, guild_id, discord_user_id, owner, search):
             LEFT JOIN fantasy.pro_team t ON t.id=a.team_id
             WHERE a.season_id=:season AND a.manager_id=:manager AND (:mine OR p.active OR t.active)
             ORDER BY name
-        """), dict(season=season.id, manager=ids[owner],mine=owner==discord_user_id))
-        return [{"name": f"{r.name} · {r.role}"[:100],
-                 "value": f"j:{r.player_id}" if r.player_id else f"e:{r.team_id}"}
-                for r in rows if search.casefold() in f"{r.name} {r.role}".casefold()]
+        """),
+            dict(season=season.id, manager=ids[owner], mine=owner == discord_user_id),
+        )
+        return [
+            {
+                "name": f"{r.name} · {r.role}"[:100],
+                "value": f"j:{r.player_id}" if r.player_id else f"e:{r.team_id}",
+            }
+            for r in rows
+            if search.casefold() in f"{r.name} {r.role}".casefold()
+        ]
 
 
 def list_trades(*, league_id, guild_id, discord_user_id, history=False, page=1):
     with transaction() as conn:
-        _league_row(conn, league_id, guild_id)
+        check_view(conn, _league_row(conn, league_id, guild_id), discord_user_id)
         season = _current_season_row(conn, league_id)
-        return conn.execute(text("""
-            SELECT t.id, a.discord_user_id AS sender, b.discord_user_id AS recipient,
+        return conn.execute(
+            text("""
+            SELECT t.id, coalesce(t.sender_user,a.discord_user_id) AS sender, coalesce(t.receiver_user,b.discord_user_id) AS recipient,
                    coalesce(px.handle,tx.name) AS offered, coalesce(py.handle,ty.name) AS requested,
                    w.locks_at, t.resolved_at
             FROM fantasy.trade t
@@ -284,4 +388,6 @@ def list_trades(*, league_id, guild_id, discord_user_id, history=False, page=1):
                  AND :user IN (a.discord_user_id,b.discord_user_id))
             )
             ORDER BY t.resolved_at DESC, t.id DESC LIMIT 10 OFFSET :offset
-        """), dict(season=season.id, history=history, user=discord_user_id, offset=(page-1)*10)).all()
+        """),
+            dict(season=season.id, history=history, user=discord_user_id, offset=(page - 1) * 10),
+        ).all()

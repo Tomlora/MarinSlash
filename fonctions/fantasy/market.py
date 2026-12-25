@@ -5,6 +5,7 @@ from __future__ import annotations
 from sqlalchemy import text
 
 from .database import transaction
+from .journal import record
 from .lineups import _entries
 from .models import Competition, PlayerAsset, PlayerRole, RosterEntry, RosterSlot, TeamAsset
 from .roster import RosterValidationError, validate_final_roster
@@ -74,6 +75,10 @@ def claim(*, guild_id, league_id, discord_user_id, release, recruit):
             ) from exc
         at = _time(conn, week.deadline)
         _transfer(conn, season.id, {manager: entries}, {manager: result}, at, reason="market")
+        conn.execute(
+            text("DELETE FROM fantasy.lineup_plan WHERE season_id=:s AND manager_id=:m"),
+            dict(s=season.id, m=manager),
+        )
         player, team = _key(out)
         conn.execute(
             text("""
@@ -84,4 +89,11 @@ def claim(*, guild_id, league_id, discord_user_id, release, recruit):
             dict(at=at, season=season.id, player=player, team=team),
         )
         _time(conn, week.deadline)
+        record(
+            conn,
+            season.id,
+            discord_user_id,
+            "mercato",
+            f"Libération de {_name(out)} → recrutement de {item.name}",
+        )
         return f"**{_name(out)}** libéré · **{item.name}** rejoint ton effectif ({out.slot.value})."

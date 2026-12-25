@@ -23,6 +23,11 @@ PAGES = {
     "records": "Records et draft",
     "manches": "Détail des manches",
     "archives": "Champions et archives",
+    "pronostics": "Pronostics du prochain tour",
+    "notifications": "Mes notifications",
+    "mercato": "Mouvements d’effectif",
+    "managers": "Historique des managers",
+    "corrections": "Journal des corrections",
 }
 
 
