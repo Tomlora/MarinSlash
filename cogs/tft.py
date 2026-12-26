@@ -38,7 +38,9 @@ async def riot_get(session, path, *, host=region, key=api_key_tft):
 
 
 async def resolve_tft_puuid(session, player):
-    """Résoudre le Riot ID courant via LoL, puis demander le PUUID propre à TFT."""
+    """Réutiliser le PUUID TFT connu ou le résoudre via le Riot ID courant."""
+    if player.tft_puuid:
+        return player.tft_puuid
     if not api_key_lol or not api_key_tft or not player.lol_puuid:
         raise ValueError("Identifiants Riot incomplets pour la synchronisation TFT.")
     account = await riot_get(session, f"riot/account/v1/accounts/by-puuid/{player.lol_puuid}",
@@ -47,9 +49,10 @@ async def resolve_tft_puuid(session, player):
     tag = quote(account["tagLine"], safe="")
     tft_account = await riot_get(session, f"riot/account/v1/accounts/by-riot-id/{name}/{tag}",
                                  key=api_key_tft)
-    if not tft_account.get("puuid"):
+    puuid = tft_account.get("puuid")
+    if not isinstance(puuid, str) or not puuid.strip():
         raise ValueError("Riot n’a pas renvoyé de PUUID TFT.")
-    return tft_account["puuid"]
+    return puuid.strip()
 
 
 async def get_stats_ranked(session, puuid):
@@ -230,6 +233,8 @@ class tft(Extension):
         try:
             async with aiohttp.ClientSession() as session:
                 player = players[0]
+                if not player.tft_puuid:
+                    return await ctx.send("La synchronisation du PUUID TFT est en attente.")
                 game = await load_game(player, session, idgames)
                 if game is None:
                     return await ctx.send("Aucune partie TFT trouvée à cette position.")
@@ -240,14 +245,22 @@ class tft(Extension):
         await ctx.send(embeds=embed)
 
     async def update_player(self, player, session):
-        if player.tft_id is None:
-            # Première observation silencieuse. Un ancien PUUID TFT conserve son historique.
-            tft_puuid = await resolve_tft_puuid(session, player)
+        tft_puuid = player.tft_puuid
+        if not tft_puuid or player.needs_initial_sync:
+            if not tft_puuid:
+                tft_puuid = await resolve_tft_puuid(session, player)
+                # Sauvegarder l'identité avant tout appel à l'historique ou au classement.
+                needs_sync = await asyncio.to_thread(
+                    tft_accounts.link_account, engine, player.tracker_id, tft_puuid,
+                    lol_puuid=player.lol_puuid,
+                )
+                if not needs_sync:
+                    return
             matches = await get_matchs_by_puuid(session, tft_puuid, count=1)
             latest = matches[0] if matches else None
             profile = await get_stats_ranked(session, tft_puuid) if latest else {}
-            await asyncio.to_thread(tft_accounts.link_account, engine, player.tracker_id,
-                                    tft_puuid, latest, profile, lol_puuid=player.lol_puuid)
+            await asyncio.to_thread(tft_accounts.initialize_tracking, engine, player.tracker_id,
+                                    tft_puuid, latest, profile)
             return
 
         pending = player.pending_recap
@@ -418,7 +431,7 @@ class tft(Extension):
         lines = []
         for i, player in enumerate(players, 1):
             position = podium.get(i, f"`{i}.`")
-            if player.tft_id is None:
+            if player.needs_initial_sync:
                 label = "Synchronisation en attente" if player.tft_enabled else "Module TFT désactivé"
             elif player.tier == "Non-classe":
                 label = "Non classé"

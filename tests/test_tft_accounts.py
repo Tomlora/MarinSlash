@@ -98,7 +98,7 @@ def test_preserve_tft_history_and_guild_scope(cog):
     assert "en attente" in ctx.send.call_args.args[0]
 
     for _ in range(2):
-        tft_accounts.link_account(engine, 10, "tft-10", "EUW1_99", {}, lol_puuid="lol-10")
+        tft_accounts.link_account(engine, 10, "tft-10", lol_puuid="lol-10")
     cog.requete_perso_bdd("UPDATE tracker SET riot_id='nouveau' WHERE id_compte=10")
     player, = tft_accounts.accounts(engine, 1)
     assert (player.name, player.tft_id, player.last_match, player.LP) == ("nouveau#FR", 1, "EUW1_1", 56)
@@ -182,7 +182,7 @@ def ranked():
 
 
 def test_full_recap_uses_tft_id_for_all_writes(cog):
-    tft_accounts.link_account(cog.engine, 10, "tft-10", "EUW1_1", {}, lol_puuid="lol-10")
+    tft_accounts.link_account(cog.engine, 10, "tft-10", lol_puuid="lol-10")
     player, = tft_accounts.accounts(cog.engine, 1)
     cog.get_matchs_by_puuid = AsyncMock(return_value=["EUW1_9"])
     cog.get_data_trait = AsyncMock(return_value=[])
@@ -227,15 +227,13 @@ def test_link_uses_current_riot_id_and_only_tft_puuid_for_history(cog, same_key)
     player, = tft_accounts.accounts(cog.engine, 1)
     cog.riot_get = AsyncMock(side_effect=[
         {"gameName": "Nouveau Nom", "tagLine": "FR"}, {"puuid": "tft-10"},
-        ["EUW1_9"], ranked(),
     ])
     bot = SimpleNamespace(fetch_channel=AsyncMock())
     asyncio.run(tracker(cog, bot).update_player(player, None))
-    lookup, resolve, history, rank = cog.riot_get.await_args_list
+    lookup, resolve = cog.riot_get.await_args_list
     assert lookup.args[1].endswith("/by-puuid/lol-10") and lookup.kwargs["key"] == cog.api_key_lol
     assert resolve.args[1].endswith("/by-riot-id/Nouveau%20Nom/FR")
     assert resolve.kwargs["key"] == cog.api_key_tft
-    assert "/by-puuid/tft-10/" in history.args[1] and rank.args[1].endswith("/by-puuid/tft-10")
     player, = tft_accounts.accounts(cog.engine, 1)
     assert (player.lol_puuid, player.tft_puuid, player.tft_id) == ("lol-10", "tft-10", 1)
     assert (player.last_match, player.LP) == ("EUW1_1", 56)
@@ -254,16 +252,16 @@ def test_no_fallback_to_lol_or_to_another_account(cog):
     assert cog.riot_get.await_count == 2
 
     with pytest.raises(ValueError, match="changé"):
-        tft_accounts.link_account(cog.engine, 10, "tft-10", None, {}, lol_puuid="obsolete")
-    tft_accounts.link_account(cog.engine, 10, "tft-10", None, {}, lol_puuid="lol-10")
+        tft_accounts.link_account(cog.engine, 10, "tft-10", lol_puuid="obsolete")
+    tft_accounts.link_account(cog.engine, 10, "tft-10", lol_puuid="lol-10")
     with pytest.raises(ValueError, match="déjà associé"):
-        tft_accounts.link_account(cog.engine, 11, "tft-10", None, {}, lol_puuid="lol-11")
+        tft_accounts.link_account(cog.engine, 11, "tft-10", lol_puuid="lol-11")
     assert tft_accounts.accounts(cog.engine, 2)[0].tft_id is None
 
 
 @pytest.fixture
 def linked(cog):
-    tft_accounts.link_account(cog.engine, 10, "tft-10", None, {}, lol_puuid="lol-10")
+    tft_accounts.link_account(cog.engine, 10, "tft-10", lol_puuid="lol-10")
     cog.get_data_trait = AsyncMock(return_value=[])
     cog.get_matchs_by_puuid = AsyncMock(return_value=["EUW1_9", "EUW1_1"])
     return tft_accounts.accounts(cog.engine, 1)[0]
@@ -330,3 +328,55 @@ def test_manual_recap_is_read_only_and_refuses_other_participants(cog, linked):
     assert tft_accounts.accounts(cog.engine, 1)[0] == linked
     with cog.engine.connect() as conn:
         assert conn.scalar(text("SELECT count(*) FROM trackertft_stats")) == 1
+
+
+def test_cached_tft_puuid_does_not_require_identity_api(cog, linked):
+    cog.api_key_lol = None
+    cog.riot_get = AsyncMock()
+    assert asyncio.run(cog.resolve_tft_puuid(None, linked)) == "tft-10"
+    cog.get_matchs_by_puuid.return_value = ["EUW1_1"]
+    asyncio.run(tracker(cog, None).update_player(linked, None))
+    cog.get_matchs_by_puuid.assert_awaited_once_with(None, "tft-10", count=20)
+    cog.riot_get.assert_not_awaited()
+
+
+@pytest.mark.parametrize("missing", [None, "", "   "])
+def test_fill_missing_puuid_once_on_existing_link(cog, linked, missing):
+    with cog.engine.begin() as conn:
+        conn.execute(text("UPDATE trackertft SET puuid=:blank WHERE tracker_id=10"), {"blank": missing})
+    cog.resolve_tft_puuid = AsyncMock(return_value="tft-10")
+    cog.get_matchs_by_puuid.return_value = ["EUW1_1"]
+    player, = tft_accounts.accounts(cog.engine, 1)
+    asyncio.run(tracker(cog, None).update_player(player, None))
+    cached, = tft_accounts.accounts(cog.engine, 1)
+    assert cached == linked  # Même historique, même rang et PUUID LoL intact.
+    asyncio.run(tracker(cog, None).update_player(cached, None))
+    cog.resolve_tft_puuid.assert_awaited_once_with(None, player)
+    cog.get_matchs_by_puuid.assert_awaited_once_with(None, "tft-10", count=20)
+
+
+@pytest.mark.parametrize("failure", ["history", "rank"])
+def test_cache_persists_before_first_snapshot_and_survives_restart(cog, failure):
+    player, = tft_accounts.accounts(cog.engine, 2)
+    cog.resolve_tft_puuid = AsyncMock(return_value="tft-11")
+    cog.get_matchs_by_puuid = AsyncMock(return_value=["EUW1_6"])
+    cog.get_stats_ranked = AsyncMock(return_value=ranked()[1])
+    failing = cog.get_matchs_by_puuid if failure == "history" else cog.get_stats_ranked
+    failing.side_effect = TimeoutError()
+    bot = SimpleNamespace(fetch_channel=AsyncMock())
+    with pytest.raises(TimeoutError):
+        asyncio.run(tracker(cog, bot).update_player(player, None))
+    cached, = tft_accounts.accounts(cog.engine, 2)
+    assert (cached.lol_puuid, cached.tft_puuid) == ("lol-11", "tft-11")
+    assert cached.needs_initial_sync and cached.last_match == "0"
+
+    failing.side_effect = None
+    cog.api_key_lol = None
+    asyncio.run(tracker(cog, bot).update_player(cached, None))
+    initialized, = tft_accounts.accounts(cog.engine, 2)
+    assert not initialized.needs_initial_sync
+    assert (initialized.last_match, initialized.LP) == ("EUW1_6", 76)
+    asyncio.run(tracker(cog, bot).update_player(initialized, None))
+    cog.resolve_tft_puuid.assert_awaited_once_with(None, player)
+    cog.get_matchs_by_puuid.assert_awaited_with(None, "tft-11", count=20)
+    bot.fetch_channel.assert_not_awaited()

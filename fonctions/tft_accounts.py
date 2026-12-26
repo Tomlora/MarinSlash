@@ -18,8 +18,8 @@ def accounts(engine, guild_id=None):
         SELECT l.id_compte AS tracker_id, l.server_id, m.league_tft AS tft_enabled,
                l.puuid AS lol_puuid,
                l.riot_id, l.riot_tagline, l.riot_id || '#' || l.riot_tagline AS name,
-               l."R", l."G", l."B", t.id_compte AS tft_id, t.puuid AS tft_puuid,
-               t.id AS last_match, t.pending_recap,
+               l."R", l."G", l."B", t.id_compte AS tft_id, NULLIF(btrim(t.puuid), '') AS tft_puuid,
+               t.id AS last_match, t.pending_recap, s."index" IS NULL AS needs_initial_sync,
                s.tier, s.rank, s."LP"
         FROM tracker l
         INNER JOIN channels_module m ON m.server_id = l.server_id
@@ -51,9 +51,9 @@ def find_account(players, name):
     return matches[0]
 
 
-def link_account(engine, tracker_id, tft_puuid, last_match, profile, *, lol_puuid):
-    """Réutiliser l'identifiant historique TFT uniquement sur correspondance du PUUID TFT."""
-    if not tft_puuid:
+def link_account(engine, tracker_id, tft_puuid, *, lol_puuid):
+    """Mémoriser le PUUID TFT et indiquer s'il reste à initialiser le suivi."""
+    if not isinstance(tft_puuid, str) or not tft_puuid.strip():
         raise ValueError("PUUID TFT manquant.")
     with engine.begin() as conn:
         params = {"tracker": tracker_id, "puuid": tft_puuid}
@@ -61,28 +61,43 @@ def link_account(engine, tracker_id, tft_puuid, last_match, profile, *, lol_puui
         current = conn.scalar(text("SELECT puuid FROM tracker WHERE id_compte=:tracker FOR UPDATE"), params)
         if not current or current != lol_puuid:
             raise ValueError("Le compte LoL a changé pendant la synchronisation TFT.")
-        row = conn.execute(text("""
-            SELECT id_compte, tracker_id, puuid FROM trackertft
+        rows = conn.execute(text("""
+            SELECT id_compte, tracker_id, NULLIF(btrim(puuid), '') AS puuid FROM trackertft
             WHERE tracker_id=:tracker OR puuid=:puuid FOR UPDATE
-        """), params).one_or_none()
-        if row is None:
-            tft_id = conn.execute(text("""
-                INSERT INTO trackertft ("index", id, puuid, tracker_id)
-                VALUES (:key, :match, :puuid, :tracker) RETURNING id_compte
-            """), {**params, "key": f"lol:{tracker_id}", "match": last_match or "0"}).scalar_one()
-        else:
-            if row.tracker_id not in (None, tracker_id) or row.puuid != tft_puuid:
-                raise ValueError("Compte TFT déjà associé à un autre compte Riot.")
-            tft_id = row.id_compte
+        """), params).all()
+        if not rows:
             conn.execute(text("""
-                UPDATE trackertft SET tracker_id=:tracker WHERE id_compte=:id
-            """), {"tracker": tracker_id, "id": tft_id})
+                INSERT INTO trackertft ("index", id, puuid, tracker_id)
+                VALUES (:key, '0', :puuid, :tracker)
+            """), {**params, "key": f"lol:{tracker_id}"})
+            return True
 
+        row = rows[0]
+        if (len(rows) != 1 or row.tracker_id not in (None, tracker_id)
+                or row.puuid not in (None, tft_puuid)):
+            raise ValueError("Compte TFT déjà associé à un autre compte Riot.")
+        conn.execute(text("""
+            UPDATE trackertft SET tracker_id=:tracker, puuid=:puuid WHERE id_compte=:id
+        """), {**params, "id": row.id_compte})
+        return not conn.scalar(text('SELECT 1 FROM suivitft WHERE "index"=:id'), {"id": row.id_compte})
+
+
+def initialize_tracking(engine, tracker_id, tft_puuid, last_match, profile):
+    """Le premier relevé est silencieux. Un historique existant garde son curseur."""
+    with engine.begin() as conn:
+        row = conn.execute(text("""
+            SELECT id_compte, id FROM trackertft
+            WHERE tracker_id=:tracker AND btrim(puuid)=:puuid FOR UPDATE
+        """), {"tracker": tracker_id, "puuid": tft_puuid}).one()
+        if conn.scalar(text('SELECT 1 FROM suivitft WHERE "index"=:id'), {"id": row.id_compte}):
+            return
+        if last_match and row.id in (None, "", "0"):
+            conn.execute(text("UPDATE trackertft SET id=:match WHERE id_compte=:id"),
+                         {"match": last_match, "id": row.id_compte})
         conn.execute(text("""
             INSERT INTO suivitft ("index", "LP", tier, rank)
-            SELECT :id, :lp, :tier, :rank
-            WHERE NOT EXISTS (SELECT 1 FROM suivitft WHERE "index"=:id)
-        """), {"id": tft_id, "lp": profile.get("leaguePoints", 0),
+            VALUES (:id, :lp, :tier, :rank)
+        """), {"id": row.id_compte, "lp": profile.get("leaguePoints", 0),
                "tier": profile.get("tier", "Non-classe"), "rank": profile.get("rank", "0")})
 
 
@@ -92,7 +107,7 @@ def prepare_recap(engine, player, games, pending):
     with engine.begin() as conn:
         current = conn.execute(text("""
             SELECT id, pending_recap FROM trackertft
-            WHERE id_compte=:id AND tracker_id=:tracker AND puuid=:puuid FOR UPDATE
+            WHERE id_compte=:id AND tracker_id=:tracker AND btrim(puuid)=:puuid FOR UPDATE
         """), params).one_or_none()
         if not current or current.id != player.last_match or current.pending_recap:
             return False
@@ -127,7 +142,7 @@ def confirm_recap(engine, player, pending):
     with engine.begin() as conn:
         changed = conn.execute(text("""
             UPDATE trackertft SET id=:match, pending_recap=NULL
-            WHERE id_compte=:id AND tracker_id=:tracker AND puuid=:puuid
+            WHERE id_compte=:id AND tracker_id=:tracker AND btrim(puuid)=:puuid
               AND pending_recap->>'match_id'=:match
         """), params)
         if changed.rowcount != 1:

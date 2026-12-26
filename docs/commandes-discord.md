@@ -47,10 +47,13 @@ précédent. Si Discord est indisponible, le bot conserve ce récapitulatif pour
 
 ### Configuration du suivi
 
-Le bot utilise la clé LoL pour retrouver le Riot ID actuel du joueur à partir de
-son PUUID LoL. Il demande ensuite le PUUID TFT avec la clé `API_tft` et le Riot ID
-complet. Seul ce PUUID TFT permet de retrouver un ancien historique TFT. Si la
-résolution échoue, le compte reste en attente jusqu’à la prochaine synchronisation.
+Le suivi lit d’abord le PUUID TFT du compte lié dans `trackertft.puuid`. Si ce champ
+est renseigné, le bot le réutilise sans interroger le service d’identité de Riot.
+S’il manque, le bot retrouve le Riot ID actuel avec la clé LoL et le PUUID LoL,
+puis demande le PUUID TFT avec la clé `API_tft` et le Riot ID complet.
+Seul ce PUUID TFT permet de retrouver un ancien historique TFT. Il est enregistré
+avant la lecture des matchs et du classement, même si celle-ci échoue ensuite.
+Si la recherche d’identité échoue, le bot la retente à la prochaine synchronisation.
 
 Au démarrage, le bot ajoute si nécessaire les colonnes `tracker_id` et
 `pending_recap` (JSONB) à `trackertft`, ainsi qu’un index unique sur `tracker_id`.
