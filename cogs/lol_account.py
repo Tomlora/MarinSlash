@@ -32,12 +32,12 @@ class LolAccount(Extension):
 
 
 
-    @slash_command(name='lol_compte', description='Gère ton compte League of Legends')
+    @slash_command(name='lol_compte', description='Gère le suivi de tes comptes LoL et TFT')
     async def lol_compte(self, ctx: SlashContext):
         pass
 
     @lol_compte.subcommand("add",
-                           sub_cmd_description="Ajoute le joueur au suivi",
+                           sub_cmd_description="Ajoute le joueur au suivi LoL et TFT",
                            options=[
                                SlashCommandOption(name="riot_id",
                                                   description="Nom du joueur",
@@ -93,7 +93,7 @@ class LolAccount(Extension):
                             FROM tracker WHERE puuid = :puuid AND server_id = :server_id
                         """, {"puuid": puuid, "server_id": int(ctx.guild.id)})
 
-                    await ctx.send(f"{riot_id} #{riot_tag} a été ajouté avec succès au live-feed!")
+                    await ctx.send(f"{riot_id} #{riot_tag} a été ajouté au suivi LoL et TFT.")
                     await session.close()
                 else:
                     await ctx.send('Ce compte est déjà inscrit sur ce serveur')
@@ -150,7 +150,7 @@ class LolAccount(Extension):
                                                   type=interactions.OptionType.STRING,
                                                   required=False),
                                SlashCommandOption(name="tracker_fin",
-                                                  description="Tracker qui affiche le recap de la game en fin de partie",
+                                                  description="Affiche les récaps de fin de partie LoL et TFT",
                                                   type=interactions.OptionType.BOOLEAN,
                                                   required=False),
                                SlashCommandOption(name="tracker_debut",
@@ -209,9 +209,9 @@ class LolAccount(Extension):
                     'activation': tracker_fin, 'riot_id': riot_id, 'riot_tag' : riot_tag}, get_row_affected=True)
                 if nb_row > 0:
                     if tracker_fin:
-                        await ctx.send('Tracker fin de game activé !')
+                        await ctx.send('Suivi de fin de partie LoL et TFT activé !')
                     else:
-                        await ctx.send('Tracker fin de game désactivé !')
+                        await ctx.send('Suivi de fin de partie LoL et TFT désactivé !')
                 else:
                     await ctx.send('Joueur introuvable')
 

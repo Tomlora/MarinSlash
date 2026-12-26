@@ -1,49 +1,61 @@
+import asyncio
+import logging
 import os
-import pandas as pd
-import warnings
+import re
+from urllib.parse import quote
+
+import aiohttp
 import interactions
-from interactions import SlashCommandOption, Extension, SlashContext, slash_command, listen, Task,IntervalTrigger
-from fonctions.channels_discord import chan_discord, rgb_to_discord
-import sys
-from utils.params import Version, set_tft
-from fonctions.gestion_bdd import (lire_bdd,
-                                   sauvegarde_bdd,
-                                   get_data_bdd,
-                                   lire_bdd_perso,
-                                   requete_perso_bdd)
+import pandas as pd
+from interactions import SlashCommandOption, Extension, SlashContext, slash_command, listen, Task, IntervalTrigger
+
+from fonctions import tft_accounts
+from fonctions.channels_discord import chan_discord
+from fonctions.gestion_bdd import engine, sauvegarde_bdd, lire_bdd_perso, requete_perso_bdd
+from fonctions.lol_lp import rank_change
 from utils.emoji import emote_rank_discord, emote_champ_discord
 from utils.lol import dict_rankid
-import aiohttp
-import re
-
-warnings.simplefilter(action='ignore', category=FutureWarning)
-pd.options.mode.chained_assignment = None  # default='warn'
+from utils.params import Version, set_tft, api_key_lol
 
 
-# https://www.youtube.com/watch?v=IolxqkL7cD8
+logger = logging.getLogger(__name__)
 api_key_tft = os.environ.get('API_tft')
 
 my_region = 'euw1'
 region = "europe"
 
 
-async def get_stats_ranked(session: aiohttp.ClientSession, puuid):
-
-    async with session.get(f'https://{my_region}.api.riotgames.com/tft/league/v1/by-puuid/{puuid}', params={'api_key': api_key_tft}) as stats_ranked_tft:
-        stats = await stats_ranked_tft.json()  # informations sur le joueur
-    return stats
-
-
-async def get_matchs_by_puuid(session, puuid):
-    async with session.get(f'https://{region}.api.riotgames.com/tft/match/v1/matches/by-puuid/{puuid}/ids?start=0&count=20', params={'api_key': api_key_tft}) as matchs_tft:
-        matchs = await matchs_tft.json()  # informations sur le joueur
-    return matchs
+async def riot_get(session, path, *, host=region, key=api_key_tft):
+    url = f"https://{host}.api.riotgames.com/{path}"
+    for attempt in range(2):
+        async with session.get(url, headers={"X-Riot-Token": key}) as response:
+            if response.status != 429 or attempt:
+                response.raise_for_status()
+                return await response.json()
+            delay = int(response.headers.get("Retry-After", 1))
+        await asyncio.sleep(delay)
 
 
-async def get_matchs_details_tft(session, match_id):
-    async with session.get(f'https://{region}.api.riotgames.com/tft/match/v1/matches/{match_id}', params={'api_key': api_key_tft}) as matchs_details:
-        match_data = await matchs_details.json()  # informations sur le joueur
-    return match_data
+async def resolve_tft_puuid(session, player):
+    # Les clés LoL et TFT peuvent appartenir à deux applications Riot distinctes.
+    if api_key_lol == api_key_tft:
+        return player.lol_puuid
+    account = await riot_get(session, f"riot/account/v1/accounts/by-puuid/{player.lol_puuid}",
+                             key=api_key_lol)
+    name = quote(account["gameName"], safe="")
+    tag = quote(account["tagLine"], safe="")
+    tft_account = await riot_get(session, f"riot/account/v1/accounts/by-riot-id/{name}/{tag}")
+    return tft_account["puuid"]
+
+
+async def get_stats_ranked(session, puuid):
+    stats = await riot_get(session, f"tft/league/v1/by-puuid/{puuid}", host=my_region)
+    return next((entry for entry in stats if entry["queueType"] == "RANKED_TFT"), {})
+
+
+async def get_matchs_by_puuid(session, puuid, count=20):
+    return await riot_get(session, f"tft/match/v1/matches/by-puuid/{puuid}/ids?start=0&count={count}")
+
 
 async def get_data_trait(session):
     url = 'https://raw.communitydragon.org/pbe/plugins/rcp-be-lol-game-data/global/fr_fr/v1/tfttraits.json'
@@ -55,53 +67,51 @@ async def get_data_trait(session):
 
         return data
 
-async def matchtft_by_puuid(idgames: int, session, puuid = None):
-    
-           
-    liste_matchs = await get_matchs_by_puuid(session, puuid)
-    if len(liste_matchs) == 0:
-        return None, None, None
-    last_match = liste_matchs[idgames]
-    match = await get_matchs_details_tft(session, last_match)
-    match = pd.DataFrame(match)
-    return match, last_match, puuid
+
+async def matchtft_by_puuid(idgames, session, puuid, match_id=None):
+    if match_id is None:
+        matches = await get_matchs_by_puuid(session, puuid)
+        if not 0 <= idgames < len(matches):
+            return None, None, puuid
+        match_id = matches[idgames]
+    match = await riot_get(session, f"tft/match/v1/matches/{match_id}")
+    return pd.DataFrame(match), match_id, puuid
+
+
+async def command_players(ctx, *names):
+    if not ctx.guild_id:
+        await ctx.send("Utilise cette commande sur un serveur Discord.")
+        return
+    players = tft_accounts.accounts(engine, ctx.guild_id)
+    try:
+        return [tft_accounts.find_account(players, name) for name in names]
+    except ValueError as error:
+        await ctx.send(str(error))
+
+
+def player_color(player):
+    return interactions.Color.from_rgb(player.R, player.G, player.B)
 
 
 class tft(Extension):
     def __init__(self, bot):
         self.bot: interactions.Client = bot
-
-    # ----------------------------- test
+        self._update_lock = asyncio.Lock()
 
     @listen()
     async def on_startup(self):
+        await asyncio.to_thread(tft_accounts.ensure_schema, engine)
         self.updatetft.start()
+        await self.updatetft()
 
-    async def stats_tft(self, summonername, session, idgames: int = 0, puuid = None):
-        match_detail, id_match, puuid = await matchtft_by_puuid(idgames, session, puuid)
+    async def stats_tft(self, player, session, idgames=0, match_id=None):
+        match_detail, id_match, puuid = await matchtft_by_puuid(idgames, session, player.puuid, match_id)
+        if match_detail is None:
+            return None
 
-        if not isinstance(match_detail, pd.DataFrame):
-            return {}
-
-        summonername = summonername.lower()
-        # identifier le joueur via son puuid
-
-        dic = {
-            (match_detail['info']['participants'][0]['puuid']): 0,
-            (match_detail['info']['participants'][1]['puuid']): 1,
-            (match_detail['info']['participants'][2]['puuid']): 2,
-            (match_detail['info']['participants'][3]['puuid']): 3,
-            (match_detail['info']['participants'][4]['puuid']): 4,
-            (match_detail['info']['participants'][5]['puuid']): 5,
-            (match_detail['info']['participants'][6]['puuid']): 6,
-            (match_detail['info']['participants'][7]['puuid']): 7,
-        }
-
-        thisQ = ' '
-
-        thisId = dic[puuid]
-
-        stats_joueur = match_detail['info']['participants'][thisId]
+        summonername = player.name
+        id_compte = player.tft_id
+        stats_joueur = next(p for p in match_detail['info']['participants'] if p['puuid'] == puuid)
 
         # classé ?
 
@@ -118,20 +128,16 @@ class tft(Extension):
         thisTime = int(round(match_detail['info']['game_length'] / 60, 0))
 
         data_trait = await get_data_trait(session)
-        df_traits_data = pd.json_normalize(data_trait)
+        trait_names = {t["trait_id"]: t["display_name"] for t in (data_trait or [])
+                       if "trait_id" in t and "display_name" in t}
 
         # Classement
 
         classement = stats_joueur['placement']
 
-        # on sauvegarde si ranked
-        
-        df_exists = lire_bdd_perso(f'''SELECT match_id, joueur from trackertft_stats
-                                   WHERE match_id = '{id_match}' 
-                                   AND joueur = (SELECT id_compte from trackertft where index = '{summonername.lower()}')  ''',
-                                   index_col=None)
-        
-
+        df_exists = lire_bdd_perso(
+            "SELECT match_id FROM trackertft_stats WHERE match_id=:match AND joueur=:id",
+            index_col=None, params={"match": id_match, "id": id_compte})
 
         # Stats
 
@@ -157,7 +163,7 @@ class tft(Extension):
         elif last_round < 39:
             first = 6
             second = last_round - 32
-        elif last_round < 46:
+        else:
             first = 7
             second = last_round - 39
 
@@ -165,76 +171,17 @@ class tft(Extension):
 
         # Stats
 
-        suivi_profil = lire_bdd_perso('''SELECT trackertft.index, suivitft."LP", suivitft.tier, 
-                                      suivitft.rank from suivitft
-                                      INNER JOIN trackertft ON trackertft.id_compte = suivitft.index''', 'dict')
-        
-        try:
-            profil = await get_stats_ranked(session, puuid)
-            profil = profil[0]
-            ranked = True
-            wins = profil['wins']
-            losses = profil['losses']
-            wr = round((wins/(int(wins)+int(losses)))*100, 0)
-            tier = profil['tier']
-            rank = profil['rank']
-            lp = profil['leaguePoints']
-
-            # Gain/Perte de LP
-
-            try:
-                lp_before_this_game = int(suivi_profil[summonername]['LP'])
-                difLP = lp - lp_before_this_game
-            except:
-                lp_before_this_game = 0
-                difLP = lp - lp_before_this_game
-
-        except:
-
-            wins = 0
-            losses = 0
-            wr = 0
-            ranked = False
-
-            tier = 'Non-classe'
-            rank = '0'
-            lp = 0
-            difLP = 0
-
-        if ranked:
-            if difLP > 0:
-                difLP = "+" + str(difLP)
-            elif difLP < 0:
-                difLP = str(difLP)
-
-            classement_old = suivi_profil[summonername]['tier'] + \
-                " " + suivi_profil[summonername]['rank']
-            classement_new = tier + " " + rank
-
-            if dict_rankid[classement_old] > dict_rankid[classement_new]:  # 19-18
-                difrank = dict_rankid[classement_old] - dict_rankid[classement_new]
-                difLP = (100 * difrank) + lp - int(suivi_profil[summonername]['LP'])
-                difLP = "Démote :arrow_down: / -" + str(difLP)
-
-            elif dict_rankid[classement_old] < dict_rankid[classement_new]:
-                difrank = dict_rankid[classement_old] - dict_rankid[classement_new]
-                difLP = (100 * difrank) - lp + int(suivi_profil[summonername]['LP'])
-                difLP = "Promotion :arrow_up: / +" + str(difLP)
-
-            requete_perso_bdd('''UPDATE suivitft
-                              SET tier = :tier, rank = :rank, "LP" = :lp WHERE index = (SELECT id_compte FROM trackertft where index = :summonername)''', {'tier': tier,
-                                                                                                          'rank': rank,
-                                                                                                          'lp': lp,
-                                                                                                          'summonername': summonername})
-
-
-        # Embed
-
-        data = get_data_bdd(f'SELECT "R", "G", "B" from tracker WHERE index= :index', {
-                            'index': summonername})
-        data = data.fetchall()
-        
-        
+        profil = await get_stats_ranked(session, puuid)
+        if profil:
+            wins, losses = profil["wins"], profil["losses"]
+            wr = round(wins / max(wins + losses, 1) * 100, 0)
+            tier, rank, lp = profil["tier"], profil["rank"], profil["leaguePoints"]
+            change = rank_change(f"{player.tier} {player.rank}", player.LP,
+                                 f"{tier} {rank}", lp, dict_rankid)
+            difLP = change.daily_label()[0]
+            requete_perso_bdd(
+                'UPDATE suivitft SET tier=:tier, rank=:rank, "LP"=:lp WHERE "index"=:id',
+                {"tier": tier, "rank": rank, "lp": lp, "id": id_compte})
 
         emote_classement = {1: ':one:',
                             2: ':two:',
@@ -246,13 +193,13 @@ class tft(Extension):
                             8: ':eight:'}
 
         embed = interactions.Embed(
-            title=f"** {summonername.upper()} ** vient de finir ** {emote_classement[classement]}ème ** sur tft (R : {last_round}) ({thisQ})", color=interactions.Color.from_rgb(data[0][0], data[0][1], data[0][2]))
+            title=f"** {summonername.upper()} ** vient de finir ** {emote_classement[classement]}ème ** sur tft (R : {last_round}) ({thisQ})", color=player_color(player))
 
         embed.add_field(name="Durée de la game :",
                         value=f'{thisTime} minutes')
 
         # Stats
-        if ranked:
+        if profil:
             embed.add_field(name=f'{emote_rank_discord[tier]} {rank} | {lp}LP ({difLP})',
                             value=f'Winrate : **{wr}%** \n', inline=False)
 
@@ -266,7 +213,8 @@ class tft(Extension):
         # on va créer un dataframe pour les sort plus facilement
 
         df_traits = pd.DataFrame(stats_joueur['traits'])
-        df_traits = df_traits.sort_values(by='tier_current', ascending=False)
+        if not df_traits.empty:
+            df_traits = df_traits.sort_values(by='tier_current', ascending=False)
         
         
 
@@ -275,10 +223,7 @@ class tft(Extension):
             # Supprime 'Set' suivi de chiffres et '_' ainsi que 'TFT_' suivi de chiffres
             name = re.sub(r'(Set\d+_|TFT\d+_)', '', set[1]['name'])
 
-            if df_traits_data is not None:
-                name_fr = df_traits_data.loc[df_traits_data['trait_id'] == set[1]['name'], 'display_name'].values[0]
-            else:
-                name_fr = name
+            name_fr = trait_names.get(set[1]['name'], name)
 
             tier_current = set[1]['tier_current']
             tier_total = set[1]['tier_total']
@@ -299,7 +244,8 @@ class tft(Extension):
         # pareil ici
 
         df_mobs = pd.DataFrame(stats_joueur['units'])
-        df_mobs = df_mobs.sort_values(by='tier', ascending=False)
+        if not df_mobs.empty:
+            df_mobs = df_mobs.sort_values(by='tier', ascending=False)
         
         inline=False
         for mob in df_mobs.iterrows():
@@ -316,7 +262,7 @@ class tft(Extension):
             
             rarity = mob[1]['rarity']
             if len(embed.fields) < 25:
-                embed.add_field(name=f'{monster_emote} ({dic_rarity[rarity]}:moneybag:)',
+                embed.add_field(name=f"{monster_emote} ({dic_rarity.get(rarity, '?')}:moneybag:)",
                                 value=afficher_etoiles(monster_tier), inline=inline)
                 inline = True
 
@@ -330,8 +276,8 @@ class tft(Extension):
       
         if df_exists.empty:
             requete_perso_bdd('''INSERT INTO trackertft_stats(joueur, match_id, mode, top, gold, level, dmg, last_round, set)
-        VALUES ( (SELECT id_compte FROM trackertft where index = :joueur), :match_id, :mode, :top, :gold, :level, :dmg, :last_round, :set);''',
-                {'joueur': summonername.lower(),
+        VALUES ( :joueur, :match_id, :mode, :top, :gold, :level, :dmg, :last_round, :set);''',
+                {'joueur': id_compte,
                 'match_id': id_match,
                 'mode': thisQ,
                 'top': classement,
@@ -341,7 +287,6 @@ class tft(Extension):
                 'last_round' : last_round,
                 'set' : set_tft})
             
-            id_compte = lire_bdd_perso(f'''SELECT id_compte FROM trackertft where index = '{summonername.lower()}' ''', index_col=None).loc['id_compte'][0]
             df_traits['joueur'] = id_compte
             df_traits['id'] = id_match
             
@@ -349,8 +294,10 @@ class tft(Extension):
             df_mobs['id'] = id_match
             
             
-            sauvegarde_bdd(df_traits, 'trackertft_traits', 'append')
-            sauvegarde_bdd(df_mobs, 'trackertft_mobs', 'append')
+            if not df_traits.empty:
+                sauvegarde_bdd(df_traits, 'trackertft_traits', 'append')
+            if not df_mobs.empty:
+                sauvegarde_bdd(df_mobs, 'trackertft_mobs', 'append')
             
 
         return embed
@@ -359,7 +306,7 @@ class tft(Extension):
                                     description="Recap tft",
                                     options=[
                                         SlashCommandOption(name="summonername",
-                                                    description="Nom du joueur",
+                                                    description="Pseudo ou Pseudo#TAG",
                                                     type=interactions.OptionType.STRING,
                                                     required=True),
                                         SlashCommandOption(name="idgames",
@@ -367,140 +314,83 @@ class tft(Extension):
                                                     type=interactions.OptionType.INTEGER,
                                                     required=False,
                                                     min_value=0,
-                                                    max_value=20)])
+                                                    max_value=19)])
     async def gametft(self,
                       ctx: SlashContext,
                       summonername,
                       idgames: int = 0):
 
         await ctx.defer(ephemeral=False)
-        
-        puuid = lire_bdd_perso(f'''SELECT puuid from trackertft where index = '{summonername.lower()}' ''', index_col=None).loc['puuid'][0]
-
-        session = aiohttp.ClientSession()
-
-        embed = await self.stats_tft(summonername, session, idgames, puuid)
-
-        await session.close()
-
+        players = await command_players(ctx, summonername)
+        if not players:
+            return
+        try:
+            async with aiohttp.ClientSession() as session:
+                embed = await self.stats_tft(players[0], session, idgames)
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            return await ctx.send("Riot est indisponible. Réessaie dans quelques minutes.")
+        if embed is None:
+            return await ctx.send("Aucune partie TFT trouvée à cette position.")
         await ctx.send(embeds=embed)
 
-    async def printLivetft(self, summonername: str, discord_server_id: chan_discord, session, puuid):
-        
-        embed = await self.stats_tft(summonername, session, idgames=0, puuid=puuid)
+    async def update_player(self, player, session):
+        puuid = player.puuid or await resolve_tft_puuid(session, player)
+        matches = await get_matchs_by_puuid(session, puuid, count=1)
+        latest = matches[0] if matches else None
+        if player.tft_id is None:
+            # Première observation : ne pas annoncer une partie antérieure à l'inscription.
+            profile = await get_stats_ranked(session, puuid) if latest else {}
+            await asyncio.to_thread(tft_accounts.link_account, engine, player.tracker_id,
+                                    puuid, latest, profile)
+            return
+        if not latest or latest == player.last_match:
+            return
 
-        channel = await self.bot.fetch_channel(discord_server_id.tft)
-
-        if embed != {}:
-            await channel.send(embeds=embed)
+        channels = await asyncio.to_thread(chan_discord, player.server_id)
+        if not channels.tft:
+            return
+        embed = await self.stats_tft(player, session, match_id=latest)
+        channel = await self.bot.fetch_channel(channels.tft)
+        await channel.send(embeds=embed)
+        requete_perso_bdd("UPDATE trackertft SET id=:match WHERE id_compte=:id",
+                          {"match": latest, "id": player.tft_id})
 
     @Task.create(IntervalTrigger(minutes=5))
     async def updatetft(self):
-
-        session = aiohttp.ClientSession()
-        data = get_data_bdd('''SELECT trackertft.index, trackertft.id, trackertft.puuid, tracker.server_id from trackertft
-                    INNER JOIN tracker on trackertft.index = tracker.index''')
-        
-        for joueur, id_game, puuid, server_id in data:
-
-            match_detail, id_match, puuid = await matchtft_by_puuid(0, session, puuid)
-
-            if str(id_game) != id_match:  # value -> ID de dernière game enregistrée dans id_data != ID de la dernière game via l'API Rito / #key = summonername // value = numéro de la game
+        if self._update_lock.locked() or not api_key_tft:
+            return
+        timeout = aiohttp.ClientTimeout(total=20)
+        async with self._update_lock, aiohttp.ClientSession(timeout=timeout) as session:
+            players = await asyncio.to_thread(tft_accounts.accounts, engine)
+            for player in players:
+                if not player.tft_enabled:
+                    continue
                 try:
+                    await self.update_player(player, session)
+                except Exception:
+                    logger.exception("Échec du suivi TFT du compte %s", player.tracker_id)
 
-                    discord_server_id = chan_discord(server_id)
-                    await self.printLivetft(joueur, discord_server_id, session, puuid)
-                except:
-                    print(f"erreur {joueur}")  # joueur qui a posé pb
-                    print(sys.exc_info())  # erreur
-
-                requete_perso_bdd(f'UPDATE trackertft SET id = :id WHERE index = :index', {
-                                  'id': id_match, 'index': joueur})
-
-        await session.close()
-
-    @slash_command(name="tftadd",
-                                    description="Ajoute le joueur au suivi",
-                                    options=[
-                                        SlashCommandOption(
-                                            name="summonername",
-                                            description="Nom du joueur",
-                                            type=interactions.OptionType.STRING,
-                                            required=True)])
-    async def tftadd(self,
-                     ctx: SlashContext,
-                     summonername):
-
-
-        session = aiohttp.ClientSession()
-
-
-        await ctx.defer(ephemeral=False)
-
-        try:
-            profil = await get_stats_ranked(session, summonername)
-            profil = profil[0]
-            
-
-            tier = profil['tier']
-            rank = profil['rank']
-            lp = profil['leaguePoints']
-
-        except:
-            tier = 'Non-classe'
-            rank = '0'
-            lp = 0
-            
-        match_detail, id_match, puuid = await matchtft_by_puuid(summonername, 0, session)
-        # ajout du summonername (clé) et de l'id de la dernière game(getId)
-        
-        requete_perso_bdd('''INSERT INTO trackertft(index, id, puuid)
-                          VALUES (:index, :id, :puuid);''',
-                          dict_params={'index': summonername.lower(),
-                                       'id': id_match,
-                                       'puuid': puuid,
-                                       'LP': lp,
-                                       'tier': tier,
-                                       'rank': rank})
-        
-        requete_perso_bdd('''INSERT INTO suivitft(index, "LP", tier, rank)
-                          VALUES ( (SELECT id_compte FROM trackertft where index = :summonername), :LP, :tier, :rank); ''',
-                          dict_params={'index': summonername.lower(),
-                                       'id': id_match,
-                                       'puuid': puuid,
-                                       'LP': lp,
-                                       'tier': tier,
-                                       'rank': rank})
-        
-        await ctx.send(summonername + " was successfully added to live-feed!")
-        # except:
-        # await ctx.send("Oops! There is no summoner with that name!")
-
-    @slash_command(name='tftlist',
-                                    description='Affiche la liste des joueurs suivis')
-    async def tftlist(self, ctx):
-
-        data = lire_bdd('trackertft', 'dict')
-        response = ""
-
-        for key in data.keys():
-            response += key.upper() + ", "
-
-        response = response[:-2]
-        embed = interactions.Embed(
-            title="Live feed list", description=response, color=interactions.Color.random())
-
-        await ctx.send(embeds=embed)
-
-    # =====================================================
-    # NOUVELLES COMMANDES
-    # =====================================================
+    @slash_command(name="tftlist", description="Liste des comptes LoL et TFT suivis sur ce serveur")
+    async def tftlist(self, ctx: SlashContext):
+        if not ctx.guild_id:
+            return await ctx.send("Utilise cette commande sur un serveur Discord.")
+        players = tft_accounts.accounts(engine, ctx.guild_id)
+        if not players:
+            return await ctx.send("Aucun compte suivi. Utilise `/lol_compte add` pour en ajouter un.")
+        title = "Comptes suivis sur LoL et TFT"
+        if not players[0].tft_enabled:
+            title = "Comptes LoL • Module TFT désactivé sur ce serveur"
+        for start in range(0, len(players), 100):
+            await ctx.send(embeds=interactions.Embed(
+                title=title,
+                description=", ".join(p.name for p in players[start:start + 100]),
+                color=interactions.Color.random()))
 
     @slash_command(name="tftstats",
                    description="Statistiques globales d'un joueur TFT",
                    options=[
                        SlashCommandOption(name="summonername",
-                                          description="Nom du joueur",
+                                          description="Pseudo ou Pseudo#TAG",
                                           type=interactions.OptionType.STRING,
                                           required=True),
                        SlashCommandOption(name='set',
@@ -519,19 +409,16 @@ class tft(Extension):
     async def tftstats(self, ctx: SlashContext, summonername: str, set : int = set_tft, mode: str = "ALL"):
         await ctx.defer(ephemeral=False)
 
-        summonername = summonername.lower()
-
-        # Filtre par mode
-        mode_filter = "" if mode == "ALL" else f"AND mode = '{mode}'"
-
-        # Récupération des stats
-        df_stats = lire_bdd_perso(f'''
-            SELECT top, gold, level, dmg, mode, set 
-            FROM trackertft_stats 
-            WHERE joueur = (SELECT id_compte FROM trackertft WHERE index = '{summonername}')
-            and "set" = {set} 
-            {mode_filter}
-        ''', index_col=None).T
+        players = await command_players(ctx, summonername)
+        if not players:
+            return
+        player = players[0]
+        summonername = player.name
+        df_stats = lire_bdd_perso('''
+            SELECT top, gold, level, dmg, mode, "set"
+            FROM trackertft_stats
+            WHERE joueur=:id AND "set"=:set AND (:mode='ALL' OR mode=:mode)
+        ''', index_col=None, params={"id": player.tft_id, "set": set, "mode": mode}).T
 
         if df_stats.empty:
             await ctx.send(f"Aucune statistique trouvée pour **{summonername.upper()}**.")
@@ -551,14 +438,7 @@ class tft(Extension):
         # Distribution des placements
         placement_dist = df_stats['top'].value_counts().sort_index()
 
-        # Récupérer les couleurs du joueur
-        data = get_data_bdd(f'SELECT "R", "G", "B" from tracker WHERE index = :index', {'index': summonername})
-        data = data.fetchall()
-        
-        if data:
-            color = interactions.Color.from_rgb(data[0][0], data[0][1], data[0][2])
-        else:
-            color = interactions.Color.random()
+        color = player_color(player)
 
         # Création de l'embed
         mode_text = "Toutes parties" if mode == "ALL" else mode
@@ -603,64 +483,37 @@ class tft(Extension):
     async def tftleaderboard(self, ctx: SlashContext):
         await ctx.defer(ephemeral=False)
 
-        # Récupérer tous les joueurs avec leur rang
-        df_leaderboard = lire_bdd_perso('''
-            SELECT trackertft.index as joueur, suivitft."LP", suivitft.tier, suivitft.rank
-            FROM suivitft
-            INNER JOIN trackertft ON trackertft.id_compte = suivitft.index
-        ''', index_col=None).T
-
-        if df_leaderboard.empty:
-            await ctx.send("Aucun joueur suivi trouvé.")
-            return
-
-        # Ajouter une colonne pour le tri basé sur dict_rankid
-        df_leaderboard['rank_value'] = df_leaderboard.apply(
-            lambda row: dict_rankid.get(f"{row['tier']} {row['rank']}", 0), axis=1
-        )
-        
-        # Trier par rank_value (desc) puis par LP (desc)
-        df_leaderboard = df_leaderboard.sort_values(
-            by=['rank_value', 'LP'], 
-            ascending=[False, False]
-        ).reset_index(drop=True)
-
-        # Création de l'embed
-        embed = interactions.Embed(
-            title="🏆 Classement TFT",
-            description="Classement des joueurs suivis par rang",
-            color=interactions.Color.from_rgb(255, 215, 0)  # Or
-        )
-
-        # Emotes pour le podium
-        podium_emotes = {0: "🥇", 1: "🥈", 2: "🥉"}
-
-        leaderboard_text = ""
-        for idx, row in df_leaderboard.iterrows():
-            position = podium_emotes.get(idx, f"`{idx + 1}.`")
-            joueur = row['joueur'].upper()
-            tier = row['tier']
-            rank = row['rank']
-            lp = row['LP']
-            
-            emote = emote_rank_discord.get(tier, "")
-            
-            if tier == 'Non-classe':
-                leaderboard_text += f"{position} **{joueur}** - Non classé\n"
+        if not ctx.guild_id:
+            return await ctx.send("Utilise cette commande sur un serveur Discord.")
+        players = tft_accounts.accounts(engine, ctx.guild_id)
+        if not players:
+            return await ctx.send("Aucun joueur suivi trouvé.")
+        players.sort(key=lambda p: (dict_rankid.get(f"{p.tier} {p.rank}", 0), int(p.LP or 0)),
+                     reverse=True)
+        podium = {1: "🥇", 2: "🥈", 3: "🥉"}
+        lines = []
+        for i, player in enumerate(players, 1):
+            position = podium.get(i, f"`{i}.`")
+            if player.tft_id is None:
+                label = "Synchronisation en attente" if player.tft_enabled else "Module TFT désactivé"
+            elif player.tier == "Non-classe":
+                label = "Non classé"
             else:
-                leaderboard_text += f"{position} **{joueur}** - {emote} {tier} {rank} ({lp} LP)\n"
-
-        embed.add_field(name="Classement", value=leaderboard_text or "Aucun joueur", inline=False)
-        embed.set_footer(text=f'Version {Version} by Tomlora')
-
-        await ctx.send(embeds=embed)
-
+                emote = emote_rank_discord.get(player.tier, "")
+                label = f"{emote} {player.tier} {player.rank} ({player.LP} LP)"
+            lines.append(f"{position} **{player.name}** - {label}")
+        for start in range(0, len(lines), 25):
+            embed = interactions.Embed(title="🏆 Classement TFT",
+                                       description="\n".join(lines[start:start + 25]),
+                                       color=interactions.Color.from_rgb(255, 215, 0))
+            embed.set_footer(text=f'Version {Version} by Tomlora')
+            await ctx.send(embeds=embed)
 
     @slash_command(name="tftcompo",
                    description="Compositions les plus jouées/performantes",
                    options=[
                        SlashCommandOption(name="summonername",
-                                          description="Nom du joueur",
+                                          description="Pseudo ou Pseudo#TAG",
                                           type=interactions.OptionType.STRING,
                                           required=True),
                        SlashCommandOption(name='set',
@@ -678,17 +531,20 @@ class tft(Extension):
     async def tftcompo(self, ctx: SlashContext, summonername: str, set: int = set_tft, tri: str = "count"):
         await ctx.defer(ephemeral=False)
 
-        summonername = summonername.lower()
+        players = await command_players(ctx, summonername)
+        if not players:
+            return
+        player = players[0]
+        summonername = player.name
 
         # Récupérer les traits avec les placements
-        df_traits = lire_bdd_perso(f'''
+        df_traits = lire_bdd_perso('''
             SELECT t.name, t.tier_current, t.tier_total, t.num_units, t.id, s.top
             FROM trackertft_traits t
             INNER JOIN trackertft_stats s ON t.id = s.match_id AND t.joueur = s.joueur
-            WHERE t.joueur = (SELECT id_compte FROM trackertft WHERE index = '{summonername}')
-            AND set = {set}
+            WHERE t.joueur=:id AND s."set"=:set
             AND t.tier_current > 0
-        ''', index_col=None).T
+        ''', index_col=None, params={"id": player.tft_id, "set": set}).T
 
         if df_traits.empty:
             await ctx.send(f"Aucune composition trouvée pour **{summonername.upper()}**.")
@@ -715,14 +571,7 @@ class tft(Extension):
         # Top 10
         trait_stats = trait_stats.head(10)
 
-        # Couleurs du joueur
-        data = get_data_bdd(f'SELECT "R", "G", "B" from tracker WHERE index = :index', {'index': summonername})
-        data = data.fetchall()
-        
-        if data:
-            color = interactions.Color.from_rgb(data[0][0], data[0][1], data[0][2])
-        else:
-            color = interactions.Color.random()
+        color = player_color(player)
 
         # Création de l'embed
         tri_text = "les plus jouées" if tri == "count" else "les plus performantes"
@@ -762,17 +611,18 @@ class tft(Extension):
     async def tftcompare(self, ctx: SlashContext, joueur1: str, joueur2: str, set: int = set_tft):
         await ctx.defer(ephemeral=False)
 
-        joueur1 = joueur1.lower()
-        joueur2 = joueur2.lower()
+        players = await command_players(ctx, joueur1, joueur2)
+        if not players:
+            return
+        joueur1, joueur2 = (p.name for p in players)
 
-        def get_player_stats(summonername):
-            df = lire_bdd_perso(f'''
+        def get_player_stats(player):
+            df = lire_bdd_perso('''
                 SELECT top, gold, level, dmg
-                FROM trackertft_stats 
-                WHERE joueur = (SELECT id_compte FROM trackertft WHERE index = '{summonername}')
-                AND set = {set}
-            ''', index_col=None).T
-            
+                FROM trackertft_stats
+                WHERE joueur=:id AND "set"=:set
+            ''', index_col=None, params={"id": player.tft_id, "set": set}).T
+
             if df.empty:
                 return None
             
@@ -789,8 +639,8 @@ class tft(Extension):
                 'avg_dmg': round(df['dmg'].mean(), 0)
             }
 
-        stats1 = get_player_stats(joueur1)
-        stats2 = get_player_stats(joueur2)
+        stats1 = get_player_stats(players[0])
+        stats2 = get_player_stats(players[1])
 
         if not stats1:
             await ctx.send(f"Aucune statistique trouvée pour **{joueur1.upper()}**.")
@@ -853,7 +703,7 @@ class tft(Extension):
                    description="Champions les plus joués par un joueur",
                    options=[
                        SlashCommandOption(name="summonername",
-                                          description="Nom du joueur",
+                                          description="Pseudo ou Pseudo#TAG",
                                           type=interactions.OptionType.STRING,
                                           required=True),
                        SlashCommandOption(name='set',
@@ -871,16 +721,19 @@ class tft(Extension):
     async def tftunits(self, ctx: SlashContext, summonername: str, set: int = set_tft, tri: str = "count"):
         await ctx.defer(ephemeral=False)
 
-        summonername = summonername.lower()
+        players = await command_players(ctx, summonername)
+        if not players:
+            return
+        player = players[0]
+        summonername = player.name
 
         # Récupérer les unités avec les placements
-        df_units = lire_bdd_perso(f'''
+        df_units = lire_bdd_perso('''
             SELECT m.character_id, m.tier, m.rarity, m.id, s.top
             FROM trackertft_mobs m
             INNER JOIN trackertft_stats s ON m.id = s.match_id AND m.joueur = s.joueur
-            WHERE m.joueur = (SELECT id_compte FROM trackertft WHERE index = '{summonername}')
-            AND set = {set}
-        ''', index_col=None).T
+            WHERE m.joueur=:id AND s."set"=:set
+        ''', index_col=None, params={"id": player.tft_id, "set": set}).T
 
         if df_units.empty:
             await ctx.send(f"Aucune unité trouvée pour **{summonername.upper()}**.")
@@ -907,14 +760,7 @@ class tft(Extension):
         # Top 15
         unit_stats = unit_stats.head(15)
 
-        # Couleurs du joueur
-        data = get_data_bdd(f'SELECT "R", "G", "B" from tracker WHERE index = :index', {'index': summonername})
-        data = data.fetchall()
-        
-        if data:
-            color = interactions.Color.from_rgb(data[0][0], data[0][1], data[0][2])
-        else:
-            color = interactions.Color.random()
+        color = player_color(player)
 
         # Création de l'embed
         tri_text = "les plus joués" if tri == "count" else "les plus performants"

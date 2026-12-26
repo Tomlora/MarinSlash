@@ -142,8 +142,8 @@ def _apply_patch():
 
     original_matchtft_by_puuid = tft_module.matchtft_by_puuid
 
-    async def matchtft_by_puuid(idgames: int, session, puuid=None):
-        result = await original_matchtft_by_puuid(idgames, session, puuid)
+    async def matchtft_by_puuid(idgames: int, session, puuid, match_id=None):
+        result = await original_matchtft_by_puuid(idgames, session, puuid, match_id)
         match_detail = result[0]
 
         if isinstance(match_detail, pd.DataFrame):
