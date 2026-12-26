@@ -7,6 +7,7 @@ import aiohttp
 import asyncio
 import pandas as pd
 from io import BytesIO
+from urllib.parse import quote
 from PIL import Image
 from utils.params import api_key_lol, region, my_region
 
@@ -52,7 +53,7 @@ async def get_challenges_config(session):
 async def get_summoner_by_riot_id(session: aiohttp.ClientSession, riot_id, riot_tag):
     """Récupère les informations d'un joueur par son Riot ID."""
     async with session.get(
-        f'https://europe.api.riotgames.com/riot/account/v1/accounts/by-riot-id/{riot_id}/{riot_tag}',
+        f'https://europe.api.riotgames.com/riot/account/v1/accounts/by-riot-id/{quote(riot_id, safe="")}/{quote(riot_tag, safe="")}',
         params={'api_key': api_key_lol}
     ) as session_summoner:
         me = await session_summoner.json()
@@ -171,7 +172,7 @@ async def get_list_matchs_with_me(session: aiohttp.ClientSession, me, params):
     return my_matches
 
 
-async def get_list_matchs_with_puuid(session: aiohttp.ClientSession, puuid, params=None, queue=None):
+async def get_list_matchs_with_puuid(session: aiohttp.ClientSession, puuid, params=None, queue=None, *, strict=False):
     """Récupère la liste des matchs par PUUID."""
     if params is None:
         params = {'start': 0, 'count': 20, 'api_key': api_key_lol}
@@ -187,12 +188,16 @@ async def get_list_matchs_with_puuid(session: aiohttp.ClientSession, puuid, para
                 f'https://{region}.api.riotgames.com/lol/match/v5/matches/by-puuid/{puuid}/ids?',
                 params=params
             ) as session_match:
-                if session_match.status != 200:
+                if strict:
+                    session_match.raise_for_status()
+                elif session_match.status != 200:
                     print(session_match.status)
                     print(session_match.reason)
                 my_matches = await session_match.json()
                 break
-        except:
+        except Exception:
+            if strict:
+                raise
             attemps += 1
             await asyncio.sleep(5)
             if attemps >= 5:
@@ -360,28 +365,32 @@ async def getId_with_summonername(summonerName: str, session: aiohttp.ClientSess
         return str(data[summonerName]['id'])
 
 
-async def getId_with_puuid(puuid: str, session: aiohttp.ClientSession):
-    """Récupère l'ID d'une game à partir du PUUID."""
-    from fonctions.gestion_bdd import lire_bdd
-    import sys
-    import traceback
-    
+async def getId_with_puuid(puuid: str, session: aiohttp.ClientSession, *, initial=False):
+    """Dernier match LoL connu. Seul un historique vide confirmé initialise le suivi à zéro."""
     try:
-        last_match, match_detail_stats = await match_by_puuid_with_puuid(puuid, 0, session)
-        return str(match_detail_stats['info']['gameId'])
-    except asyncio.exceptions.TimeoutError:
-        print('error TimeOut')
-        exc_type, exc_value, exc_traceback = sys.exc_info()
-        traceback_details = traceback.format_exception(exc_type, exc_value, exc_traceback)
-        traceback_msg = ''.join(traceback_details)
-        print(traceback_msg)
-        data = lire_bdd('tracker').transpose()
-        return str(data.loc[data['puuid'] == puuid]['id'].values[0])
-    except Exception:
-        print('error Autres')
-        exc_type, exc_value, exc_traceback = sys.exc_info()
-        traceback_details = traceback.format_exception(exc_type, exc_value, exc_traceback)
-        traceback_msg = ''.join(traceback_details)
-        print(traceback_msg)
-        data = lire_bdd('tracker').transpose()
-        return str(data.loc[data['puuid'] == puuid]['id'].values[0])
+        matches = await get_list_matchs_with_puuid(
+            session, puuid, {"start": 0, "count": 1, "api_key": api_key_lol}, strict=True,
+        )
+        if not isinstance(matches, list):
+            raise ValueError("Historique LoL invalide")
+        if matches:
+            details = await get_match_detail(session, matches[0], {"api_key": api_key_lol})
+            game_id = details["info"]["gameId"]
+            if not str(game_id).isdigit():
+                raise ValueError("Identifiant de match LoL invalide")
+            return str(game_id)
+        if initial:
+            return "0"
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError, KeyError) as exc:
+        if initial:
+            raise ValueError("Historique LoL indisponible") from exc
+
+    # Une panne ou un historique temporairement vide ne doit jamais réinitialiser
+    # un suivi existant ni provoquer l'annonce d'une ancienne partie.
+    from fonctions.gestion_bdd import lire_bdd_perso
+
+    saved = await asyncio.to_thread(
+        lire_bdd_perso, "SELECT id FROM tracker WHERE puuid = :puuid",
+        index_col=None, params={"puuid": puuid},
+    )
+    return str(saved.iloc[0, 0]) if not saved.empty else "0"
