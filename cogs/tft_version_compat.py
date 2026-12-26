@@ -1,13 +1,7 @@
 """Compatibility layer for TFT recaps across sets/patches.
 
-The historical recap code in :mod:`cogs.tft` resolves translated trait names
-against CommunityDragon's PBE snapshot. That works for the current set, but an
-older match can contain trait IDs that no longer exist on PBE and the recap then
-fails on ``values[0]``.
-
-This extension is loaded automatically with the other cogs. It patches only the
-two module-level data helpers used by ``stats_tft`` so the existing commands and
-DB writes keep their current behaviour.
+The match loader records the patch and trait IDs. The recap can then use the
+matching CommunityDragon version and fall back when a trait is no longer available.
 """
 
 from contextvars import ContextVar
@@ -121,8 +115,7 @@ async def _get_versioned_traits(session, game_version: Optional[str], trait_ids:
         if isinstance(item, dict) and item.get("trait_id")
     }
 
-    # ``stats_tft`` expects every lookup to return at least one row. Inject a
-    # readable local fallback for any trait absent from the archived snapshot.
+    # Provide a readable name for traits absent from the archived snapshot.
     for trait_id in trait_ids:
         if trait_id not in known_ids:
             data.append(

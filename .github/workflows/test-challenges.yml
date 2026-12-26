@@ -21,6 +21,9 @@ on:
       - 'cogs/tft*.py'
       - 'fonctions/tft_accounts.py'
       - 'tests/test_tft_accounts.py'
+      - 'tests/test_lol_tft_registration.py'
+      - 'fonctions/match/riot_api.py'
+      - 'fonctions/lol_accounts.py'
       - 'tests/test_challenges*.py'
       - '.github/workflows/test-challenges.yml'
   pull_request:
@@ -43,6 +46,9 @@ on:
       - 'cogs/tft*.py'
       - 'fonctions/tft_accounts.py'
       - 'tests/test_tft_accounts.py'
+      - 'tests/test_lol_tft_registration.py'
+      - 'fonctions/match/riot_api.py'
+      - 'fonctions/lol_accounts.py'
       - 'tests/test_challenges*.py'
       - '.github/workflows/test-challenges.yml'
 
@@ -78,7 +84,7 @@ jobs:
       - name: Tester le suivi commun LoL et TFT
         run: |
           PGPASSWORD=test createdb -h localhost -U postgres tft_test
-          python -m pytest -q tests/test_tft_accounts.py
+          python -m pytest -q tests/test_tft_accounts.py tests/test_lol_tft_registration.py
       - name: Tester les transitions de saison sur une base isolée
         run: |
           PGPASSWORD=test createdb -h localhost -U postgres season_test
