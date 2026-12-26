@@ -8,6 +8,7 @@ import re
 import interactions as it
 
 from fonctions import community as data
+from fonctions import rivalry
 from fonctions.gestion_bdd import engine
 from fonctions.lol_season import season_activity
 
@@ -101,6 +102,27 @@ def radar(p, guild, season):
 
 
 class Community(it.Extension):
+    @it.slash_command(name="rivalite", description="Comparer deux comptes LoL, TFT et Fantasy du serveur",
+                      contexts=[it.ContextType.GUILD], options=[player_option("joueur1"), player_option("joueur2")])
+    async def rivalry_command(self, ctx, joueur1, joueur2):
+        await ctx.defer(ephemeral=True)
+        try:
+            info = await snapshot(ctx, (joueur1, joueur2))
+            embed = rivalry.comparison(info)
+            image = await asyncio.to_thread(rivalry.graph, info)
+            kwargs = {}
+            if image:
+                embed.set_image(url="attachment://rivalite.png")
+                kwargs["file"] = it.File(BytesIO(image), file_name="rivalite.png")
+            await ctx.send(embeds=embed, ephemeral=True, **kwargs)
+        except Exception as exc:
+            await error(ctx, exc)
+
+    @rivalry_command.autocomplete("joueur1")
+    @rivalry_command.autocomplete("joueur2")
+    async def autocomplete_rivalry(self, ctx):
+        await names(ctx)
+
     @it.slash_command(name="profil", description="Profil privé LoL, TFT et Fantasy du serveur",
                       contexts=[it.ContextType.GUILD], options=[
                           player_option("joueur", False),

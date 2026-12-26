@@ -137,3 +137,31 @@ def test_empty_profile(cog):
     assert info.change(p, 7) is None
     for key in cog.VIEWS:
         assert cog.profile(key, info, 11)["embeds"].to_dict()
+
+
+def test_rivalry(cog, db, monkeypatch):
+    from PIL import Image
+    from fonctions import rivalry
+
+    info = data.read(db, 7, 13, ("marin", "zoe#fr"))
+    a, b = info.players
+    together, against = rivalry.encounters(a, b)
+    assert [g.match_id for g in together] == ["a"]
+    assert [g.match_id for g in against] == ["b"]
+    assert rivalry.series(info, a)[-1][1] == 38
+    assert "marin#EUW devant 1 fois" in rivalry.compare_tft(a, b)
+    assert "Secret" not in rivalry.compare_fantasy(info)
+    info.boards[0].rounds.extend([(NS(closed=True), [((12, 100), (11, 150))]),
+                                  (NS(closed=False), [((12, 100), (11, 0))])])
+    assert "1 V / 0 N / 0 D" in rivalry.compare_fantasy(info)
+    with pytest.raises(data.CommunityError):
+        data.read(db, 7, 13, ("marin", "Marin#EUW"))
+    monkeypatch.setattr(cog, "engine", db)
+    cmd = cog.Community.rivalry_command
+    assert set(cmd.autocomplete_callbacks) == {"joueur1", "joueur2"}
+    ctx = NS(guild_id=7, author=NS(id=13), send=AsyncMock(), defer=AsyncMock())
+    asyncio.run(cmd.callback(None, ctx, "marin", "zoe#fr"))
+    assert ctx.send.call_args.kwargs["ephemeral"]
+    assert "Secret" not in str(ctx.send.call_args.kwargs["embeds"].to_dict())
+    with Image.open(ctx.send.call_args.kwargs["file"].file) as image:
+        assert image.size == (1100, 480)
