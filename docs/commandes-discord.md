@@ -5,6 +5,7 @@ Les comptes, objectifs, thèmes et récaps déjà enregistrés restent utilisabl
 
 | Ancienne commande | Commande à utiliser |
 |---|---|
+| `/tftadd` | `/lol_compte add riot_id:Marin riot_tag:EUW` inscrit le compte aux deux jeux. |
 | `/lol_ganks` | `/gank resume match_id:123` pour la vue complète ou `/gank events match_id:123` pour la chronologie. Le pseudo est facultatif avec un identifiant. |
 | `/lol_stats kills` | `/lol_stats kills` affiche les multikills par défaut. Le choix unique `calcul` disparaît. |
 | `/lol_stats solokills` | `/lol_stats kills classement:solokills` affiche le total et la moyenne par partie. |
@@ -20,6 +21,43 @@ Les comptes, objectifs, thèmes et récaps déjà enregistrés restent utilisabl
 Dans les deux classements de kills, `nb_parties` s'applique par joueur après les filtres.
 Avec `grouper:true`, le calcul regroupe les comptes par utilisateur Discord.
 Le classement retient ensuite les `top` premiers, 20 par défaut.
+
+## Suivi LoL et TFT
+
+Avec le module LoL actif, `/lol_compte add` accepte aussi les joueurs sans partie LoL.
+Chaque compte Riot peut être suivi sur un seul serveur. Les comptes actifs de ce
+serveur apparaissent dans `/tftlist`.
+
+Le bot synchronise les comptes toutes les cinq minutes. Il mémorise la dernière partie
+des nouveaux comptes sans la publier et conserve l’historique des comptes TFT reconnus.
+Après une interruption, il récupère jusqu’à 20 parties récentes et publie un seul
+récapitulatif de la dernière. La variation de LP couvre la période depuis le relevé
+précédent. Si Discord est indisponible, le bot conserve ce récapitulatif pour le renvoyer.
+
+- Si le module TFT est désactivé, la liste reste commune et la synchronisation TFT
+  est suspendue. Un administrateur peut la réactiver avec
+  `/modifier_modules parametres:tft activation:true`.
+- `/lol_compte modifier_parametres` agit sur le serveur courant. Le réglage
+  `tracker_fin` s’applique aux deux jeux.
+- `/gametft` consulte une partie et le classement actuel sans modifier le suivi.
+- Pour `/gametft`, `/tftstats`, `/tftcompo`, `/tftunits` et `/tftcompare`, le pseudo suffit
+  s’il est unique sur le serveur. Sinon, saisis par exemple `Marin#EUW`.
+- Un ancien compte uniquement inscrit sur TFT conserve ses données. Ajoute-le au suivi
+  LoL pour retrouver ses statistiques sur le serveur.
+
+### Configuration du suivi
+
+Le suivi lit d’abord le PUUID TFT du compte lié dans `trackertft.puuid`. Si ce champ
+est renseigné, le bot le réutilise sans interroger le service d’identité de Riot.
+S’il manque, le bot retrouve le Riot ID actuel avec la clé LoL et le PUUID LoL,
+puis demande le PUUID TFT avec la clé `API_tft` et le Riot ID complet.
+Seul ce PUUID TFT permet de retrouver un ancien historique TFT. Il est enregistré
+avant la lecture des matchs et du classement, même si celle-ci échoue ensuite.
+Si la recherche d’identité échoue, le bot la retente à la prochaine synchronisation.
+
+Au démarrage, le bot ajoute si nécessaire les colonnes `tracker_id` et
+`pending_recap` (JSONB) à `trackertft`, ainsi qu’un index unique sur `tracker_id`.
+Le lien utilise l’identifiant interne du compte LoL. Chaque jeu garde son propre PUUID.
 
 ## Disponibilité
 
