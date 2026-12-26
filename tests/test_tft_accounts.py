@@ -1,6 +1,8 @@
 """Suivi commun LoL/TFT, sans appels Riot ni connexion Discord."""
 import asyncio
+from copy import deepcopy
 import importlib.util
+import json
 import os
 from pathlib import Path
 import sys
@@ -8,11 +10,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from PIL import Image
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 
-from fonctions import tft_accounts
+from fonctions import tft_accounts, tft_cards, tft_stats
 
 
 def test_same_name_requires_tag():
@@ -380,3 +383,108 @@ def test_cache_persists_before_first_snapshot_and_survives_restart(cog, failure)
     cog.resolve_tft_puuid.assert_awaited_once_with(None, player)
     cog.get_matchs_by_puuid.assert_awaited_with(None, "tft-11", count=20)
     bot.fetch_channel.assert_not_awaited()
+
+
+def full_lobby():
+    match = match_data()
+    info = match["info"]
+    info["game_datetime"] = 1798333200123
+    me = info["participants"][0]
+    me["units"][0]["itemNames"] = ["TFT_Item_InfinityEdge"]
+    me["augments"] = ["TFT16_Augment_TestAugment"]
+    for rank in reversed(range(2, 9)):
+        other = deepcopy(me)
+        other.update(puuid=f"secret-{rank}", placement=rank, riotIdGameName=f"Player{rank}")
+        info["participants"].append(other)
+    return match
+
+
+def test_full_lobby_persists_only_display_data_and_renders_after_restart(cog, linked):
+    cog.riot_get = AsyncMock(side_effect=[full_lobby(), ranked()])
+    bot = SimpleNamespace(fetch_channel=AsyncMock())
+    sender = bot.fetch_channel.return_value.send
+    sender.side_effect = [RuntimeError(), None]
+    with pytest.raises(RuntimeError):
+        asyncio.run(tracker(cog, bot).update_player(linked, None))
+    waiting, = tft_accounts.accounts(cog.engine, 1)
+    pending = waiting.pending_recap
+    assert "secret-" not in json.dumps(pending)
+    rows = pending["card"]["rows"]
+    assert [r["top"] for r in rows] == list(range(1, 9))
+    assert rows[-1]["name"] == "Player8" and rows[0]["name"] == linked.name
+    assert rows[0]["gear"] == [["Test", "Infinity Edge"]]
+    assert rows[0]["augments"] == ["Test Augment"] and rows[0]["traits"] == ["4 Test"]
+    asyncio.run(tracker(cog, bot).update_player(waiting, None))
+    images = [call.kwargs["file"].file.getvalue() for call in sender.await_args_list]
+    assert images[0] == images[1] and images[0].startswith(b"\x89PNG")
+    assert cog.riot_get.await_count == 2
+    history = tft_stats.history(cog.engine, linked, 16, "ALL")
+    assert len(history) == 1 and history[0].played_at.timestamp() == 1798333200.123
+    assert tft_stats.history(cog.engine, linked, 16, "NORMAL") == []
+
+
+def test_card_fallback_and_legacy_pending(cog, monkeypatch):
+    class Forbidden(Exception):
+        pass
+
+    monkeypatch.setattr(cog.interactions.errors, "Forbidden", Forbidden)
+    ctx = SimpleNamespace(send=AsyncMock(side_effect=[Forbidden(), None, None]))
+    asyncio.run(cog.send_card(ctx, "embed", lambda n: b"PNG", n=1))
+    assert "file" in ctx.send.await_args_list[0].kwargs
+    ctx.send.assert_awaited_with(embeds="embed")
+    asyncio.run(cog.send_card(ctx, "old", tft_cards.recap))
+    ctx.send.assert_awaited_with(embeds="old")
+
+
+def test_recent_placement_filters_and_command_options(cog, linked):
+    ctx = SimpleNamespace(guild_id=1, defer=AsyncMock(), send=AsyncMock())
+    assert [o.required for o in cog.tft.progression.options] == [True, False, False]
+    asyncio.run(cog.tft.historique.callback(None, ctx, "marin"))
+    assert "Aucune partie datée" in ctx.send.await_args.args[0]
+    cog.requete_perso_bdd("""
+        INSERT INTO trackertft_stats (joueur, match_id, top, mode, "set", played_at)
+        SELECT 1, 'M' || i, 1 + (i%8), 'RANKED', 16, now() + i*interval '1 minute'
+        FROM generate_series(1,21) i;
+        INSERT INTO trackertft_stats (joueur, match_id, top, mode, "set", played_at)
+        VALUES (1, 'M99', 3, 'NORMAL', 16, now()+interval '30 minutes'),
+               (1, 'M98', 4, 'RANKED', 17, now()+interval '40 minutes');
+    """)
+    rows = tft_stats.history(cog.engine, linked, 16, "RANKED")
+    assert [r.match_id for r in rows] == [f"M{i}" for i in range(21, 1, -1)]
+    asyncio.run(cog.tft.historique.callback(None, ctx, "marin", 16, "RANKED"))
+    lines = ctx.send.await_args.kwargs["embeds"].description.splitlines()
+    assert len(lines) == 20 and "M21" in lines[0]
+    asyncio.run(cog.tft.progression.callback(None, ctx, "marin", 16, "RANKED"))
+    sent = ctx.send.await_args.kwargs
+    assert sent["embeds"].description.endswith(" → ".join(str(r.top) for r in reversed(rows)))
+    with Image.open(sent["file"].file) as image:
+        assert image.size == (1300, 640) and image.format == "PNG"
+    assert tft_cards.progression("Marin", 17, "Classé", [1]).startswith(b"\x89PNG")
+
+
+def test_composition_and_records_scope_ties_and_minimum(cog, linked):
+    cog.requete_perso_bdd("""
+        UPDATE trackertft SET tracker_id=11 WHERE id_compte=2;
+        INSERT INTO trackertft_stats (joueur,match_id,top,mode,"set",dmg)
+        VALUES (1,'M1',1,'RANKED',16,100),(1,'M2',5,'RANKED',16,101),
+               (2,'M2',8,'RANKED',16,999),(1,'M3',8,'RANKED',17,777);
+        INSERT INTO trackertft_traits (joueur,id,name,num_units,tier_current) VALUES
+            (1,'M1','TFT16_Fire',6,2),(1,'M1','TFT16_Fire',6,2),(1,'M1','TFT16_Ice',4,1),
+            (1,'M1','TFT16_Extra',2,1),(1,'M2','TFT16_Ice',6,3),(1,'M2','TFT16_Fire',4,1),
+            (1,'M2','TFT16_Inactive',7,0),(2,'M2','TFT16_Other',8,3);
+    """)
+    assert tft_stats.compositions(cog.engine, 1, 16, 3) == []
+    entry, = tft_stats.compositions(cog.engine, 1, 16, 2, "RANKED")
+    assert entry.traits == ["TFT16_Fire", "TFT16_Ice"]
+    assert (entry.games, entry.avg_top, entry.wins, entry.top4) == (2, 3, 50, 50)
+    ctx = SimpleNamespace(guild_id=1, defer=AsyncMock(), send=AsyncMock())
+    for command, args in [(cog.tft.compositions, (16, "ALL", 2)), (cog.tft.tftcompo, ("marin",))]:
+        asyncio.run(command.callback(None, ctx, *args))
+        desc = ctx.send.await_args.kwargs["embeds"].description
+        assert "Fire + Ice" in desc and "Top 1 50.0 %" in desc
+    asyncio.run(cog.tft.records.callback(None, ctx, 16, "RANKED", 3))
+    desc = ctx.send.await_args.kwargs["embeds"].description
+    assert "101" in desc and "999" not in desc and "777" not in desc and "moyenne" not in desc
+    (_, stats), = tft_stats.records(cog.engine, 1, 16, "RANKED")
+    lines = list(tft_stats.record_lines([("Alice", stats), ("Bob", stats)], 2))
+    assert all("Alice, Bob" in line for line in lines)

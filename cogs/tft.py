@@ -3,6 +3,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass
+from io import BytesIO
 from urllib.parse import quote
 
 import aiohttp
@@ -10,7 +11,7 @@ import interactions
 import pandas as pd
 from interactions import SlashCommandOption, Extension, SlashContext, slash_command, listen, Task, IntervalTrigger
 
-from fonctions import tft_accounts
+from fonctions import tft_accounts, tft_cards, tft_stats
 from fonctions.channels_discord import chan_discord
 from fonctions.gestion_bdd import engine, lire_bdd_perso
 from fonctions.lol_lp import rank_change
@@ -24,6 +25,7 @@ api_key_tft = os.environ.get('API_tft')
 
 my_region = 'euw1'
 region = "europe"
+MODE_LABELS = {"ALL": "Tous modes", "RANKED": "Classé", "NORMAL": "Hors classé"}
 
 
 async def riot_get(session, path, *, host=region, key=api_key_tft):
@@ -94,7 +96,7 @@ async def command_players(ctx, *names):
     if not ctx.guild_id:
         await ctx.send("Utilise cette commande sur un serveur Discord.")
         return
-    players = tft_accounts.accounts(engine, ctx.guild_id)
+    players = await asyncio.to_thread(tft_accounts.accounts, engine, ctx.guild_id)
     try:
         return [tft_accounts.find_account(players, name) for name in names]
     except ValueError as error:
@@ -112,6 +114,7 @@ class TftGame:
     minutes: int
     traits: pd.DataFrame
     units: pd.DataFrame
+    participants: list
 
 
 async def load_game(player, session, idgames=0, match_id=None):
@@ -132,23 +135,49 @@ async def load_game(player, session, idgames=0, match_id=None):
         top=participant["placement"], gold=participant["gold_left"],
         level=participant["level"], dmg=participant["total_damage_to_players"],
         last_round=f"{stage}-{last_round - offset}", set=info["tft_set_number"],
+        played_at=tft_stats.game_datetime(info.get("game_datetime")),
     )
     return TftGame(match_id, stats, round(info["game_length"] / 60),
-                   pd.DataFrame(participant["traits"]), pd.DataFrame(participant["units"]))
+                   pd.DataFrame(participant["traits"]), pd.DataFrame(participant["units"]),
+                   info["participants"])
 
 
-async def recap_embed(player, session, game, profile, *, batch_size=0):
+async def opponent_names(game, player, session):
+    """Ne solliciter Riot que pour les noms absents de la dernière partie affichée."""
+    names = {}
+    limit = asyncio.Semaphore(2)
+
+    async def resolve(p):
+        puuid = p.get("puuid")
+        if not puuid or puuid == player.tft_puuid:
+            return
+        if p.get("riotIdGameName") or p.get("summoner_name"):
+            names[puuid] = p.get("riotIdGameName") or p["summoner_name"]
+            return
+        try:
+            async with limit:
+                data = await riot_get(session, f"riot/account/v1/accounts/by-puuid/{puuid}")
+                names[puuid] = data.get("gameName")
+        except (aiohttp.ClientError, asyncio.TimeoutError, AttributeError, ValueError):
+            pass
+
+    try:
+        await asyncio.wait_for(asyncio.gather(*(resolve(p) for p in game.participants)), timeout=4)
+    except asyncio.TimeoutError:
+        pass
+    return names
+
+
+async def recap_payload(player, session, game, profile, *, batch_size=0):
     """Le profil Riot est actuel. Une consultation manuelle n’a pas de delta historique."""
     stats = game.stats
     placement = stats["top"]
-    numbers = ("one", "two", "three", "four", "five", "six", "seven", "eight")
-    place = f":{numbers[placement - 1]}:" if 1 <= placement <= len(numbers) else str(placement)
     embed = interactions.Embed(
-        title=f"** {player.name.upper()} ** vient de finir ** {place}ème ** sur tft "
-              f"(R : {stats['last_round']}) ({stats['mode']})",
+        title=f"TFT · {player.name.upper()} · Top {placement} · {MODE_LABELS[stats['mode']]}",
         color=player_color(player),
     )
-    embed.add_field(name="Durée de la game :", value=f"{game.minutes} minutes")
+    embed.add_field(name=f"Set {stats['set']} · {game.minutes} min · Manche {stats['last_round']}",
+                    value=f"Niveau {stats['level']} · {stats['gold']} or · {stats['dmg']} dégâts", inline=True)
     if profile:
         wins, losses = profile["wins"], profile["losses"]
         wr = round(wins / max(wins + losses, 1) * 100, 1)
@@ -160,7 +189,7 @@ async def recap_embed(player, session, game, profile, *, batch_size=0):
             label += f" ({change.daily_label()[0]})"
         else:
             label = "Classement actuel · " + label
-        embed.add_field(name=label, value=f"Winrate : **{wr}%**", inline=False)
+        embed.add_field(name=label, value=f"Victoires Riot · **{wr} %**", inline=True)
     else:
         embed.add_field(name="Non classé", value="En placement", inline=False)
     if batch_size > 1:
@@ -169,32 +198,111 @@ async def recap_embed(player, session, game, profile, *, batch_size=0):
             "La variation de LP couvre la période depuis le dernier relevé."
         )
 
-    data = await get_data_trait(session)
+    try:
+        data = await asyncio.wait_for(get_data_trait(session), timeout=4)
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+        data = []
     names = {t["trait_id"]: t["display_name"] for t in (data or [])
              if "trait_id" in t and "display_name" in t}
-    if not game.traits.empty:
-        for trait in game.traits.sort_values("tier_current", ascending=False).itertuples():
-            if len(embed.fields) >= 25:
-                break
-            name = names.get(trait.name) or re.sub(r"(Set\d+_|TFT\d+_)", "", trait.name)
-            embed.add_field(name=name, value=f"{trait.tier_current} / {trait.tier_total} \n"
-                                              f"Unités: {trait.num_units}", inline=True)
-
-    prices = {0: 1, 1: 2, 2: 3, 4: 4, 6: 5, 7: 6, 8: 6, 9: 5}
-    if not game.units.empty:
-        for i, unit in enumerate(game.units.sort_values("tier", ascending=False).itertuples()):
-            if len(embed.fields) >= 25:
-                break
-            name = re.sub(r"tft\d+_", "", unit.character_id, flags=re.IGNORECASE)
-            emote = emote_champ_discord.get(name.capitalize().replace(" ", ""), name)
-            embed.add_field(name=f"{emote} ({prices.get(unit.rarity, '?')}:moneybag:)",
-                            value="⭐" * int(unit.tier) or "—", inline=bool(i))
-    if len(embed.fields) < 25:
-        embed.add_field(name="Stats :bar_chart: : ",
-                        value=f":money_with_wings: : **{stats['gold']}** | Level : **{stats['level']}** "
-                              f"| DMG infligés : **{stats['dmg']}**", inline=False)
+    rows = tft_cards.lobby(game.participants, player, names, await opponent_names(game, player, session))
+    hero = next(r for r in rows if r["focus"])
+    for title, items in (
+        ("Synergies actives", hero["traits"]),
+        ("Plateau", [f"{name} {tier}★" for name, tier in hero["units"]]),
+        ("Optimisations", hero["augments"]),
+    ):
+        if items:
+            embed.add_field(name=title, value=" · ".join(items)[:1024], inline=False)
     embed.set_footer(text=f"Version {Version} by Tomlora - Match {game.match_id}")
-    return embed
+    card = dict(rows=rows, match_id=game.match_id, set_id=stats["set"], mode=MODE_LABELS[stats["mode"]],
+                minutes=game.minutes, last_round=stats["last_round"])
+    return embed, card
+
+
+async def send_card(destination, embed, renderer, **data):
+    if data:
+        try:
+            png = await asyncio.to_thread(renderer, **data)
+        except Exception:
+            logger.exception("Rendu de la carte TFT indisponible")
+        else:
+            try:
+                return await destination.send(
+                    embeds=embed, file=interactions.File(BytesIO(png), file_name="tft.png"))
+            except interactions.errors.Forbidden:
+                # Si seules les pièces jointes sont interdites, conserver le récap texte.
+                pass
+        if data.get("rows"):
+            gear = next((r["gear"] for r in data["rows"] if r["focus"]), [])
+            if gear:
+                details = "\n".join(f"**{unit}** · {items}" for unit, items in gear)
+                embed.add_field(name="Objets équipés", value=details[:1024], inline=False)
+    return await destination.send(embeds=embed)
+
+
+def stats_options(*, individual=False, minimum=False):
+    options = []
+    if individual:
+        options.append(SlashCommandOption(name="joueur", description="Pseudo ou Pseudo#TAG",
+                                          type=interactions.OptionType.STRING, required=True))
+    options.extend([
+        SlashCommandOption(name="set", description="Numéro du set, par défaut le set actif",
+                           type=interactions.OptionType.INTEGER, min_value=1, required=False),
+        SlashCommandOption(name="mode", description="Mode de jeu", type=interactions.OptionType.STRING, required=False,
+                           choices=[{"name": name, "value": val} for name, val in (
+                               ("Tous", "ALL"), ("Classé", "RANKED"), ("Hors classé", "NORMAL"))]),
+    ])
+    if minimum:
+        options.append(SlashCommandOption(
+            name="minimum", type=interactions.OptionType.INTEGER, min_value=1, required=False,
+            description="Parties requises pour comparer les moyennes et taux"))
+    return options
+
+
+def set_label(set_id, mode):
+    return f"Set {set_id} · {MODE_LABELS[mode]}"
+
+
+async def recent(ctx, joueur, set_id, mode, graph):
+    await ctx.defer()
+    players = await command_players(ctx, joueur)
+    if not players:
+        return
+    player, = players
+    rows = await asyncio.to_thread(tft_stats.history, engine, player, set_id, mode)
+    subtitle = set_label(set_id, mode)
+    if not rows:
+        return await ctx.send(f"Aucune partie datée pour {player.name} · {subtitle}. "
+                              "Les anciennes parties sans date restent dans /tftstats.")
+    title = "Progression" if graph else "Historique"
+    embed = interactions.Embed(title=f"{title} TFT · {player.name}", color=player_color(player))
+    embed.set_footer(text=f"{subtitle} · {len(rows)} parties datées")
+    if graph:
+        placements = [r.top for r in reversed(rows)]
+        embed.description = "Du plus ancien au plus récent\n" + " → ".join(map(str, placements))
+        return await send_card(ctx, embed, tft_cards.progression, name=player.name, set_id=set_id,
+                               mode=MODE_LABELS[mode], placements=placements)
+    embed.description = "\n".join(
+        f"**Top {r.top}** · <t:{int(r.played_at.timestamp())}:f> · {r.mode} · niv. {r.level} · "
+        f"{r.dmg} dégâts · `{r.match_id}`" for r in rows)
+    await ctx.send(embeds=embed)
+
+
+async def composition_table(ctx, set_id, mode, minimum, player=None, order="avg_top"):
+    entries = await asyncio.to_thread(tft_stats.compositions, engine, ctx.guild_id, set_id, minimum,
+                                      mode, player, order)
+    if not entries:
+        return await ctx.send("Aucune composition active avec ce minimum de parties sur ce set.")
+    lines = []
+    for i, row in enumerate(entries, 1):
+        traits = " + ".join(tft_stats.label(t) for t in row.traits)
+        lines.append(f"**{i}. {traits}** · {row.games} parties\n"
+                     f"Moy. {row.avg_top:.2f} · Top 1 {row.wins:.1f} % · Top 4 {row.top4:.1f} %")
+    embed = interactions.Embed(
+        title="Compositions TFT · " + (player.name if player else "Serveur"),
+        description="\n\n".join(lines), color=player_color(player) if player else 0x68DFC9)
+    embed.set_footer(text=f"{set_label(set_id, mode)} · Deux synergies dominantes · Minimum {minimum}")
+    await ctx.send(embeds=embed)
 
 
 class tft(Extension):
@@ -239,10 +347,10 @@ class tft(Extension):
                 if game is None:
                     return await ctx.send("Aucune partie TFT trouvée à cette position.")
                 profile = await get_stats_ranked(session, player.tft_puuid)
-                embed = await recap_embed(player, session, game, profile)
+                embed, card = await recap_payload(player, session, game, profile)
         except (aiohttp.ClientError, asyncio.TimeoutError):
             return await ctx.send("Riot est indisponible. Réessaie dans quelques minutes.")
-        await ctx.send(embeds=embed)
+        await send_card(ctx, embed, tft_cards.recap, **card)
 
     async def update_player(self, player, session):
         tft_puuid = player.tft_puuid
@@ -278,9 +386,9 @@ class tft(Extension):
         if not pending:
             games = [await load_game(player, session, match_id=mid) for mid in reversed(matches)]
             profile = await get_stats_ranked(session, player.tft_puuid)
-            embed = await recap_embed(player, session, games[-1], profile, batch_size=len(games))
+            embed, card = await recap_payload(player, session, games[-1], profile, batch_size=len(games))
             pending = dict(
-                match_id=games[-1].match_id, embed=embed.to_dict(),
+                match_id=games[-1].match_id, embed=embed.to_dict(), card=card,
                 rank=dict(tier=profile.get("tier", "Non-classe"), rank=profile.get("rank", "0"),
                           lp=profile.get("leaguePoints", 0)),
             )
@@ -289,7 +397,8 @@ class tft(Extension):
 
         # Rejouer le même récap après une panne Discord, même après redémarrage du bot.
         channel = await self.bot.fetch_channel(channels.tft)
-        await channel.send(embeds=interactions.Embed.from_dict(pending["embed"]))
+        await send_card(channel, interactions.Embed.from_dict(pending["embed"]), tft_cards.recap,
+                        **pending.get("card", {}))
         await asyncio.to_thread(tft_accounts.confirm_recap, engine, player, pending)
 
     @Task.create(IntervalTrigger(minutes=5))
@@ -306,6 +415,43 @@ class tft(Extension):
                     await self.update_player(player, session)
                 except Exception:
                     logger.exception("Échec du suivi TFT du compte %s", player.tracker_id)
+
+    @slash_command(name="tft", description="Progression, historique et statistiques TFT du serveur")
+    async def tft_group(self, ctx: SlashContext):
+        pass
+
+    @tft_group.subcommand("progression", sub_cmd_description="Courbe des 20 derniers placements",
+                          options=stats_options(individual=True))
+    async def progression(self, ctx: SlashContext, joueur: str, set: int = set_tft, mode: str = "ALL"):
+        await recent(ctx, joueur, set, mode, graph=True)
+
+    @tft_group.subcommand("historique", sub_cmd_description="Les 20 dernières parties enregistrées",
+                          options=stats_options(individual=True))
+    async def historique(self, ctx: SlashContext, joueur: str, set: int = set_tft, mode: str = "ALL"):
+        await recent(ctx, joueur, set, mode, graph=False)
+
+    @tft_group.subcommand("compositions", sub_cmd_description="Compositions les plus performantes du serveur",
+                          options=stats_options(minimum=True))
+    async def compositions(self, ctx: SlashContext, set: int = set_tft, mode: str = "ALL", minimum: int = 3):
+        await ctx.defer()
+        if not ctx.guild_id:
+            return await ctx.send("Utilise cette commande sur un serveur Discord.")
+        await composition_table(ctx, set, mode, minimum)
+
+    @tft_group.subcommand("records", sub_cmd_description="Records TFT du serveur par set",
+                          options=stats_options(minimum=True))
+    async def records(self, ctx: SlashContext, set: int = set_tft, mode: str = "ALL", minimum: int = 5):
+        await ctx.defer()
+        if not ctx.guild_id:
+            return await ctx.send("Utilise cette commande sur un serveur Discord.")
+        players = await asyncio.to_thread(tft_stats.records, engine, ctx.guild_id, set, mode)
+        if not players:
+            return await ctx.send("Aucune partie TFT enregistrée avec ces filtres sur le serveur.")
+        embed = interactions.Embed(
+            title="Records TFT · " + set_label(set, mode), color=0xFFD278,
+            description="\n\n".join(tft_stats.record_lines(players, minimum)))
+        embed.set_footer(text=f"Moyenne et taux de top 4 à partir de {minimum} parties par compte")
+        await ctx.send(embeds=embed)
 
     @slash_command(name="tftlist", description="Liste des comptes LoL et TFT suivis sur ce serveur")
     async def tftlist(self, ctx: SlashContext):
@@ -464,8 +610,11 @@ class tft(Extension):
                                           choices=[
                                               {"name": "Plus jouées", "value": "count"},
                                               {"name": "Meilleur placement moyen", "value": "avg_top"}
-                                          ])])
-    async def tftcompo(self, ctx: SlashContext, summonername: str, set: int = set_tft, tri: str = "count"):
+                                          ]),
+                       SlashCommandOption(name="traits", type=interactions.OptionType.BOOLEAN, required=False,
+                                          description="Afficher chaque synergie séparément")])
+    async def tftcompo(self, ctx: SlashContext, summonername: str, set: int = set_tft,
+                       tri: str = "count", traits: bool = False):
         await ctx.defer(ephemeral=False)
 
         players = await command_players(ctx, summonername)
@@ -473,6 +622,8 @@ class tft(Extension):
             return
         player = players[0]
         summonername = player.name
+        if not traits:
+            return await composition_table(ctx, set, "ALL", 1, player, tri)
 
         # Récupérer les traits avec les placements
         df_traits = lire_bdd_perso('''

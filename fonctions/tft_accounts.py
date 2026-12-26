@@ -10,6 +10,9 @@ def ensure_schema(engine):
                           "ADD COLUMN IF NOT EXISTS pending_recap JSONB"))
         conn.execute(text("""CREATE UNIQUE INDEX IF NOT EXISTS trackertft_tracker_id
                              ON trackertft (tracker_id)"""))
+        conn.execute(text("ALTER TABLE trackertft_stats ADD COLUMN IF NOT EXISTS played_at TIMESTAMPTZ"))
+        conn.execute(text("""CREATE INDEX IF NOT EXISTS trackertft_stats_history
+                             ON trackertft_stats (joueur, "set", played_at DESC)"""))
 
 
 def accounts(engine, guild_id=None):
@@ -112,6 +115,9 @@ def prepare_recap(engine, player, games, pending):
         if not current or current.id != player.last_match or current.pending_recap:
             return False
 
+        # Les colonnes facultatives de Riot varient selon le set (items, itemNames, style…).
+        # Garder les colonnes installées sans rendre le suivi tributaire des nouvelles.
+        columns = {}
         for game in games:
             keys = dict(joueur=player.tft_id, match_id=game.match_id)
             if conn.scalar(text("""
@@ -120,13 +126,17 @@ def prepare_recap(engine, player, games, pending):
                 continue
             conn.execute(text("""
                 INSERT INTO trackertft_stats
-                    (joueur, match_id, mode, top, gold, level, dmg, last_round, "set")
-                VALUES (:joueur, :match_id, :mode, :top, :gold, :level, :dmg, :last_round, :set)
+                    (joueur, match_id, mode, top, gold, level, dmg, last_round, "set", played_at)
+                VALUES (:joueur, :match_id, :mode, :top, :gold, :level, :dmg, :last_round, :set, :played_at)
             """), {**keys, **game.stats})
             # La même connexion conserve les trois écritures dans la transaction du lot.
             for table, frame in (("trackertft_traits", game.traits), ("trackertft_mobs", game.units)):
                 if not frame.empty:
-                    frame.assign(joueur=player.tft_id, id=game.match_id).to_sql(
+                    if table not in columns:
+                        columns[table] = set(conn.execute(text(f"SELECT * FROM {table} LIMIT 0")).keys())
+                    frame.loc[:, frame.columns.isin(columns[table])].assign(
+                        joueur=player.tft_id, id=game.match_id
+                    ).to_sql(
                         table, con=conn, if_exists="append", index=True, method="multi"
                     )
         conn.execute(text("""
