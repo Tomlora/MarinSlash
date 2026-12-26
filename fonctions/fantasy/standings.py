@@ -156,8 +156,14 @@ def _open_scores(conn, season, mode, starts):
         )
         SELECT w.starts_at,h.manager_id,h.id AS history,h.slot,h.player_id,h.team_id,
                coalesce(pro.handle,tm.name) AS name,
-               coalesce(h.acquired_role,dp.draft_role,pro.role,'TEAM') AS role,
-               coalesce(h.acquired_competition,dp.draft_competition,tm.competition_code) AS code,
+               coalesce(h.acquired_role,dp.draft_role,nullif(h.slot,'BENCH'),pro.role) AS role,
+               coalesce(h.acquired_competition,dp.draft_competition,tm.competition_code,(
+                   SELECT team.competition_code FROM fantasy.pro_player_team_history ph
+                   JOIN fantasy.pro_team team ON team.id=ph.team_id
+                   WHERE ph.player_id=h.player_id AND ph.valid_from<=coalesce(dp.picked_at,h.valid_from)
+                     AND (ph.valid_until IS NULL OR ph.valid_until>coalesce(dp.picked_at,h.valid_from))
+                   ORDER BY ph.valid_from DESC,ph.id DESC LIMIT 1
+               )) AS code,
                dp.overall_pick, g.id AS game,p.player_id AS played,t.team_id AS played_team,
                p.kills,p.deaths,p.assists,p.cs,p.triple_kills,p.quadra_kills,p.penta_kills,
                t.won,t.barons,t.dragons,t.towers,t.first_blood,g.duration_seconds
@@ -177,6 +183,8 @@ def _open_scores(conn, season, mode, starts):
         dict(starts=starts, season=season.id),
     )
     for r in rows:
+        if not r.code:
+            raise FantasyServiceError(f"Championnat historique introuvable pour {r.name}. Vérifie sa draft.")
         kind = "player" if r.player_id else "team"
         asset_id = r.player_id or r.team_id
         item = assets[r.starts_at][str(r.manager_id)].setdefault(
@@ -347,6 +355,13 @@ def finalize(*, league_id, guild_id, discord_user_id, action, number=None):
             )
             if not result.rowcount:
                 raise FantasyServiceError("Cette journée n’est pas clôturée.")
+            # Sous le verrou du calendrier, relire la journée comme si elle était
+            # déjà rouverte. Toute erreur annule aussi la modification de closed_at.
+            board = _build(conn, league, season)
+            if not board.rounds[number - 1][0].complete:
+                raise FantasyServiceError(
+                    "Réouverture impossible. Vérifie les manches et les effectifs de cette journée."
+                )
             record(conn, season.id, discord_user_id, "corrections", f"J{number} rouverte")
             conn.execute(
                 text("""UPDATE fantasy.notice SET expires_at=now() WHERE season_id=:s

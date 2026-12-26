@@ -115,13 +115,29 @@ def monitor():
             SELECT kind,failing_since FROM fantasy.sync_job WHERE failing_since<now()-interval '2 hours'""")
             )
         ]
-        blocked = conn.execute(
-            text("""SELECT count(*) FROM fantasy.match_schedule m
-            WHERE m.status='completed' AND m.scheduled_at_utc<now()-interval '12 hours'
-            AND (m.games_expected IS NULL OR m.games_expected>(SELECT count(*) FROM fantasy.game WHERE schedule_id=m.id))""")
-        ).scalar()
+        # Une série de secours sans équivalent après le retour du calendrier
+        # principal ne recevra jamais de résultats par l'import des manches.
+        blocked, unmatched, example = conn.execute(
+            text("""
+            WITH late AS (
+                SELECT m.*, m.external_id LIKE 'riot:%' AND c.source='Leaguepedia'
+                    AND c.refreshed_at>=m.scheduled_at_utc AND m.scheduled_at_utc>=c.window_start
+                    AND m.scheduled_at_utc<c.window_end AS unmatched
+                FROM fantasy.match_schedule m LEFT JOIN fantasy.schedule_coverage c USING (competition_code)
+                WHERE m.status IN ('scheduled','live','completed')
+                  AND m.scheduled_at_utc<now()-interval '12 hours'
+            )
+            SELECT count(*) FILTER (WHERE unmatched IS NOT TRUE AND status='completed'
+                       AND (games_expected IS NULL OR games_expected>(
+                            SELECT count(*) FROM fantasy.game WHERE schedule_id=m.id))),
+                   count(*) FILTER (WHERE unmatched),
+                   min(competition_code || ' ' || external_id) FILTER (WHERE unmatched)
+            FROM late m""")
+        ).one()
         if blocked:
             problems.append(f"{blocked} série(s) en attente depuis plus de 12 h")
+        if unmatched:
+            problems.append(f"{unmatched} série(s) de secours sans correspondance Leaguepedia depuis plus de 12 h ({example})")
         failed = conn.execute(
             text("""SELECT count(*) FROM fantasy.result_issue i JOIN fantasy.match_schedule m
            ON i.series=m.external_id WHERE i.since<now()-interval '2 hours' AND m.status IN ('live','completed')

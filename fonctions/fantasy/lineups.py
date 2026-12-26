@@ -25,8 +25,15 @@ class Lineup:
 def _entries(conn, season_id, manager_id, cutoff):
     rows = conn.execute(
         text("""
-        SELECT h.slot,h.player_id,h.team_id,coalesce(h.acquired_role,dp.draft_role,p.role) AS role,p.handle,p.active,
-               t.name, coalesce(t.competition_code,h.acquired_competition,dp.draft_competition,affiliation.competition_code) AS code,
+        SELECT h.slot,h.player_id,h.team_id,
+               coalesce(h.acquired_role,dp.draft_role,nullif(h.slot,'BENCH'),p.role) AS role,p.handle,p.active,
+               t.name,coalesce(t.competition_code,h.acquired_competition,dp.draft_competition,(
+                   SELECT team.competition_code FROM fantasy.pro_player_team_history ph
+                   JOIN fantasy.pro_team team ON team.id=ph.team_id
+                   WHERE ph.player_id=h.player_id AND ph.valid_from<=coalesce(dp.picked_at,h.valid_from)
+                     AND (ph.valid_until IS NULL OR ph.valid_until>coalesce(dp.picked_at,h.valid_from))
+                   ORDER BY ph.valid_from DESC,ph.id DESC LIMIT 1
+               )) AS code,
                affiliation.valid_until
         FROM fantasy.roster_history h
         LEFT JOIN fantasy.draft d ON d.season_id=h.season_id
@@ -34,8 +41,7 @@ def _entries(conn, season_id, manager_id, cutoff):
         LEFT JOIN fantasy.pro_player p ON p.id=h.player_id
         LEFT JOIN fantasy.pro_team t ON t.id=h.team_id
         LEFT JOIN LATERAL (
-            SELECT pt.competition_code, ph.valid_until
-            FROM fantasy.pro_player_team_history ph JOIN fantasy.pro_team pt ON pt.id=ph.team_id
+            SELECT ph.valid_until FROM fantasy.pro_player_team_history ph
             WHERE ph.player_id=p.id AND ph.valid_from < :cutoff
             ORDER BY ph.valid_from DESC LIMIT 1
         ) affiliation ON true
@@ -71,13 +77,28 @@ def substitute(entries, name):
     if len(choices) != 1:
         raise FantasyServiceError("Choisis un remplaçant de ton banc avec `/fantasy roster`.")
     new = choices[0]
-    slot = RosterSlot(new.role.value)
-    old = next(e.player for e in entries if e.slot == slot)
+    result, swaps = replace_starters(entries, {new.role.value: new.player_id}, ())
+    old, new = swaps[0]
+    return result, old, new
+
+
+def replace_starters(entries, players, unavailable):
+    """Valider les cinq titulaires ensemble, indépendamment de l'ordre des clés JSONB."""
+    bench = {e.player.player_id: e.player for e in entries if e.slot == RosterSlot.BENCH}
+    starters = {e.slot.value: e.player for e in entries if e.slot != RosterSlot.BENCH}
+    swaps = []
+    replacements = {}
+    for role, player_id in players.items():
+        new = bench.get(player_id)
+        old = starters.get(role)
+        if not new or not old or new.role.value != role or player_id in unavailable:
+            raise FantasyServiceError("Banc modifié ou indisponible. Efface le plan et recommence.")
+        swaps.append((old, new))
+        replacements[old.player_id] = new
+        replacements[new.player_id] = old
     result = tuple(
-        RosterEntry(slot, player=new)
-        if e.player == new
-        else RosterEntry(RosterSlot.BENCH, player=old)
-        if e.player == old
+        RosterEntry(e.slot, player=replacements[e.player.player_id])
+        if e.player and e.player.player_id in replacements
         else e
         for e in entries
     )
@@ -87,12 +108,13 @@ def substitute(entries, name):
         raise FantasyServiceError(
             "Garde un titulaire par poste et au moins deux championnats parmi tes cinq titulaires."
         ) from exc
-    return result, old, new
+    return result, swaps
 
 
-def _swap(conn, season, manager, old, new, deadline):
+def _swap(conn, season, manager, old, new, deadline, *, at=None):
     # Le temps PostgreSQL est relu après acquisition des verrous, jamais à l'envoi Discord.
-    at = conn.execute(text("SELECT clock_timestamp()")).scalar_one()
+    if at is None:
+        at = conn.execute(text("SELECT clock_timestamp()")).scalar_one()
     if at >= deadline:
         raise FantasyServiceError("La semaine vient de se verrouiller. Aucun changement enregistré.")
     args = dict(season=season, manager=manager, at=at, ids=[old.player_id, new.player_id])

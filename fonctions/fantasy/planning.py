@@ -8,8 +8,9 @@ from sqlalchemy import text
 from .calendar import read_calendar
 from .database import transaction
 from .display import stamp
+from .draft import manager_for_pick
 from .journal import announce, record
-from .lineups import _entries, _swap, substitute, ensure_open
+from .lineups import _entries, _swap, replace_starters, ensure_open
 from .management import owner
 from .models import RosterSlot
 from .service import (
@@ -107,6 +108,19 @@ def preference(*, league_id, guild_id, discord_user_id, action="liste", name=Non
                       VALUES (:s,:m,:k,:n) ON CONFLICT DO NOTHING"""),
                 args,
             )
+        if action in {"ajouter", "retirer", "vider"} and league.status == "draft":
+            # La ligue est verrouillée. En cas d'expiration pendant l'écriture,
+            # annuler la modification avant que l'automate lise les favoris.
+            due_pick = conn.execute(
+                text("""SELECT 1 + (SELECT count(*) FROM fantasy.draft_pick WHERE draft_id=d.id)
+                        FROM fantasy.draft d WHERE season_id=:s AND status='active'
+                        AND NOT paused AND pick_deadline<=clock_timestamp()"""),
+                args,
+            ).scalar()
+            if due_pick:
+                order = [m.id for m in _manager_rows(conn, league_id)]
+                if manager_for_pick(order, due_pick) == mid:
+                    raise FantasyServiceError("Temps écoulé. Modifie tes favoris après le choix automatique.")
         rows = conn.execute(
             text("SELECT kind,name FROM fantasy.preference WHERE season_id=:s AND manager_id=:m ORDER BY id"),
             args,
@@ -156,20 +170,7 @@ def launch_due():
 
 
 def _preview(entries, players, unavailable):
-    swaps = []
-    for role, player in players.items():
-        new = next(
-            (
-                e.player
-                for e in entries
-                if e.slot == RosterSlot.BENCH and e.player.player_id == player and e.player.role.value == role
-            ),
-            None,
-        )
-        if not new or player in unavailable:
-            raise FantasyServiceError("Banc modifié ou indisponible. Efface le plan et recommence.")
-        entries, old, new = substitute(entries, new.handle)
-        swaps.append((old, new))
+    _, swaps = replace_starters(entries, players, unavailable)
     return swaps
 
 
@@ -250,8 +251,10 @@ def apply_plan(row):
             entries, unavailable = _entries(conn, season.id, row.manager_id, week.now)
             swaps = _preview(entries, plan.players, unavailable)
             with conn.begin_nested():
+                # Un verrouillage avancé a posteriori doit voir tout le plan ou aucun changement.
+                at = conn.execute(text("SELECT clock_timestamp()")).scalar_one()
                 for old, new in swaps:
-                    _swap(conn, season.id, row.manager_id, old, new, week.deadline)
+                    _swap(conn, season.id, row.manager_id, old, new, week.deadline, at=at)
                 if conn.execute(text("SELECT clock_timestamp()")).scalar_one() >= week.deadline:
                     raise FantasyServiceError("Limite atteinte.")
             msg = "Plan appliqué · " + ", ".join(f"{a.handle} → {b.handle}" for a, b in swaps)

@@ -37,8 +37,8 @@ from fonctions.fantasy.providers.base import (
     ProviderTeamGameStats,
 )
 from fonctions.fantasy.results import store_games
-from fonctions.fantasy.standings import correct, finalize, standings
-from fonctions.fantasy.sync import _save_pool
+from fonctions.fantasy.standings import best_lineup, correct, finalize, standings
+from fonctions.fantasy.sync import _save_pool, _validate_snapshot
 
 
 URL = os.environ.get("FANTASY_TEST_DATABASE_URL")
@@ -66,6 +66,15 @@ def engine(monkeypatch):
         engine.dispose()
 
 
+def _import_pool(teams, players):
+    """Les scénarios de jeu utilisent un petit vivier déjà accepté par le fournisseur."""
+    token = automation.claim("pool", False)
+    assert token
+    result = _save_pool(teams, players)
+    automation.finish("pool", token, None)
+    return result
+
+
 @pytest.fixture
 def drafted(engine, monkeypatch):
     league = service.create_league(guild_id=1, owner_discord_id=7, name="Test")
@@ -80,7 +89,7 @@ def drafted(engine, monkeypatch):
         for t in teams
         for r in PlayerRole
     ]
-    assert _save_pool(teams, players).histories_opened == len(players)
+    assert _import_pool(teams, players).histories_opened == len(players)
     assert not _save_pool(teams, players).histories_opened
     assert service.list_leagues(1, 7)[0].mine
     assert not service.list_leagues(2, 7)
@@ -422,6 +431,69 @@ def test_private_alert_and_deadline_reminder(engine, drafted):
     assert not events.take_notices()
 
 
+def test_draft_requires_current_pool_and_private_picks_require_membership(engine):
+    league = service.create_league(guild_id=1, owner_discord_id=7, name="Privée", invite="secret")
+    keys = dict(guild_id=1, league_id=league.league_id)
+    service.join_league(**keys, discord_user_id=8, code="secret")
+    teams = [ProviderTeam(f"{c.value}{i}", f"{c.value}{i}", None, c) for c in Competition for i in range(16)]
+    players = [
+        ProviderPlayer(t.name + r.value, t.name + r.value, r, t.name, t.competition)
+        for t in teams
+        for r in PlayerRole
+    ]
+    _validate_snapshot(teams, players)
+    _save_pool(teams, players)
+    with engine.begin() as conn:
+        conn.execute(text("""INSERT INTO fantasy.sync_job (kind,source,last_success_at)
+                             VALUES ('pool','leaguepedia-2026',now())"""))
+    with pytest.raises(service.FantasyServiceError, match="2027"):
+        service.start_draft(**keys, requester_discord_id=7)
+
+    token = automation.claim("pool", False)
+    automation.finish("pool", token, "Effectifs en attente")
+    with pytest.raises(service.FantasyServiceError, match="2027"):
+        service.start_draft(**keys, requester_discord_id=7)
+
+    # Un incident après une première réussite conserve le dernier vivier 2027 valide.
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE fantasy.sync_job SET last_attempt_at=NULL WHERE kind='pool'"))
+    _import_pool(teams, players)
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE fantasy.sync_job SET last_attempt_at=NULL WHERE kind='pool'"))
+    automation.finish("pool", automation.claim("pool", False), "Incident temporaire")
+    service.start_draft(**keys, requester_discord_id=7)
+    with pytest.raises(service.FantasyServiceError, match="participes"):
+        service.pick_asset(**keys, discord_user_id=9, asset_type="player", asset_name="LCS0TOP")
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE fantasy.draft SET pick_deadline=clock_timestamp()"))
+    events.advance_turns()
+    assert service.get_draft_board(**keys, viewer=7).completed_picks == 1
+
+
+def test_legacy_picks_preserve_competition_and_starter_role(engine, drafted):
+    keys, _, token, first, _ = drafted
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE fantasy.draft_pick SET draft_role=NULL, draft_competition=NULL"))
+        conn.execute(text("DELETE FROM fantasy.operation_version WHERE version=3"))
+    calendar.store_schedule([replace(first, scheduled_at_utc=token)])
+    for _ in range(2):
+        # LEC0TOP est devenu MID en LCS après sa sélection.
+        assets = standings(**keys).rounds[0][0].data
+        assert len(assets) == 2
+        assert all(len(best_lineup(roster)) == 6 for roster in assets.values())
+        player = next(a for group in assets.values() for a in group if a["name"] == "LEC0TOP")
+        assert (player["role"], player["code"]) == ("TOP", "LEC")
+        lineup = get_lineup(**keys, discord_user_id=7)
+        starter = next(e.player for e in lineup.entries if e.slot.value == "TOP")
+        assert (starter.handle, starter.role, starter.competition) == ("LEC0TOP", PlayerRole.TOP, Competition.LEC)
+        database.prepare_season()
+    with engine.connect() as conn:
+        saved = conn.execute(text("""SELECT dp.draft_role,dp.draft_competition
+               FROM fantasy.draft_pick dp JOIN fantasy.pro_player p ON p.id=dp.player_id
+               WHERE p.handle='LEC0TOP'""")).one()
+        assert tuple(saved) == ("TOP", "LEC")
+
+
 def test_manager_draft_and_autopicks(engine):
     league = service.create_league(guild_id=1, owner_discord_id=7, name="Timer")
     keys = dict(guild_id=1, league_id=league.league_id)
@@ -445,7 +517,7 @@ def test_manager_draft_and_autopicks(engine):
         for t in teams
         for r in PlayerRole
     ]
-    _save_pool(teams, players)
+    _import_pool(teams, players)
     service.start_draft(**keys, requester_discord_id=8, seconds=60, channel_id=456)
     assert not events.take_notices()
     management.manage(**other, action="salon", channel=123)
@@ -563,7 +635,7 @@ def test_draft_invites_preferences_and_automatic_start(engine):
     )
     args = dict(**keys, discord_user_id=7)
     teams = [ProviderTeam(f"{c.value}{i}", f"{c.value}{i}", None, c) for c in Competition for i in range(2)]
-    _save_pool(
+    _import_pool(
         teams,
         [
             ProviderPlayer(t.name + r.value, t.name + r.value, r, t.name, t.competition)
@@ -579,8 +651,15 @@ def test_draft_invites_preferences_and_automatic_start(engine):
     with engine.begin() as conn:
         conn.execute(text("UPDATE fantasy.league SET draft_at=now()-interval '1 minute'"))
     events.advance_turns()
+    current = service.get_draft_board(**keys).next_manager.discord_user_id
+    other = 8 if current == 7 else 7
     with engine.begin() as conn:
         conn.execute(text("UPDATE fantasy.draft SET pick_deadline=clock_timestamp()"))
+    assert "LCS1MID" in planning.preference(**keys, discord_user_id=current)
+    for action in ("ajouter", "retirer", "vider"):
+        with pytest.raises(service.FantasyServiceError, match="Temps écoulé"):
+            planning.preference(**keys, discord_user_id=current, action=action, name="LCS1MID")
+    planning.preference(**keys, discord_user_id=other, action="vider")
     events.advance_turns()
     board = service.get_draft_board(**keys)
     assert board.picks[0].asset_name == "LCS1MID" and len(board.picks) == 1
@@ -606,6 +685,32 @@ def test_plan_only_applied_when_open(engine, drafted, monkeypatch):
     planning.apply_due()
     assert starter() == "LFL0TOP"
     assert "Plan appliqué" in journal.history(**args, kind="mercato")
+
+
+def test_two_substitutions_validate_the_final_lineup_after_jsonb_roundtrip(engine, drafted, monkeypatch):
+    keys, *_ = drafted
+    args = dict(**keys, discord_user_id=7)
+    cal = calendar.get_calendar()
+    with engine.begin() as conn:
+        conn.execute(text("""UPDATE fantasy.draft_pick dp SET draft_competition=CASE p.handle
+            WHEN 'LEC0ADC' THEN 'LCS' WHEN 'LFL0TOP' THEN 'LFL' ELSE 'LEC' END
+            FROM fantasy.pro_player p WHERE p.id=dp.player_id"""))
+    # Un remplacement isolé à l'ADC laisserait cinq titulaires LEC.
+    with pytest.raises(service.FantasyServiceError, match="deux championnats"):
+        get_lineup(**args, promote="LFL0ADC")
+    monkeypatch.setattr(planning, "read_calendar", lambda *a, **kw: replace(cal, deadline=cal.now))
+    planning.plan(**args, name="LFL0TOP")
+    planning.plan(**args, name="LFL0ADC")
+    assert "LFL0ADC" in planning.plan(**args)
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE fantasy.lineup_plan SET starts_at=:at"), dict(at=cal.start))
+    monkeypatch.setattr(planning, "read_calendar", calendar.read_calendar)
+    planning.apply_due()
+    starters = {e.player.handle for e in get_lineup(**args).entries if e.slot.value in {"ADC", "TOP"}}
+    assert starters == {"LFL0TOP", "LFL0ADC"}
+    with engine.connect() as conn:
+        assert conn.execute(text("""SELECT count(DISTINCT valid_from) FROM fantasy.roster_history
+                                   WHERE reason='substitution'""")).scalar() == 1
 
 
 def test_alerts_and_inbox(engine, drafted):

@@ -101,6 +101,7 @@ REQUIRED_SCHEMA_COLUMNS = {
     "draft_pick": {
         "id",
         "draft_id",
+        "picked_at",
         "overall_pick",
         "draft_role",
         "draft_competition",
@@ -177,6 +178,10 @@ def prepare_season() -> None:
             connection.exec_driver_sql(Path(__file__).with_name("operations.sql").read_text(encoding="utf-8"))
         if not connection.execute(text("SELECT 1 FROM fantasy.operation_version WHERE version=2")).scalar():
             connection.exec_driver_sql(Path(__file__).with_name("club.sql").read_text(encoding="utf-8"))
+        if not connection.execute(text("SELECT 1 FROM fantasy.operation_version WHERE version=3")).scalar():
+            connection.exec_driver_sql(
+                Path(__file__).with_name("draft_history.sql").read_text(encoding="utf-8")
+            )
 
 
 def schema_is_ready() -> bool:

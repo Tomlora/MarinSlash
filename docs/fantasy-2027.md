@@ -4,7 +4,7 @@
 
 1. Consulte `/fantasy status` pour voir les effectifs disponibles et la prochaine échéance. Utilise `/fantasy ligues` pour retrouver tes ligues et les inscriptions ouvertes sur le serveur.
 2. Crée une ligue avec `/fantasy create` ou rejoins-la avec `/fantasy join`. Donne le numéro de ligue aux autres managers. Le créateur est inscrit automatiquement.
-3. À partir de deux managers, le créateur lance `/fantasy draft_start`. Le tirage au sort fixe le premier tour. L’ordre s’inverse ensuite à chacun des neuf tours. `/fantasy draft_pick` suggère les joueurs et équipes encore disponibles. Filtre par nom, poste ou championnat. `/fantasy draft_board` indique à qui de jouer.
+3. Dès que deux managers sont inscrits et que la première synchronisation des effectifs 2027 a réussi, le créateur peut lancer `/fantasy draft_start`. Le tirage au sort fixe le premier tour. L’ordre s’inverse ensuite à chacun des neuf tours. `/fantasy draft_pick` suggère les joueurs et équipes encore disponibles. Filtre par nom, poste ou championnat. `/fantasy draft_board` indique à qui de jouer.
 4. Après le dernier choix, consulte `/fantasy roster`. Les premiers choix compatibles deviennent titulaires. Pour changer de titulaire, sélectionne un joueur du banc avec `/fantasy remplacer`. Le bot identifie le poste et vérifie la composition avant de valider.
 5. `/fantasy calendrier` affiche la semaine en cours ou la prochaine semaine datée pendant une pause. L’option `semaines:0` impose la semaine en cours et `semaines:1` affiche la suivante. Discord affiche les heures dans ton fuseau.
 6. Retrouve les points cumulés, les duels et ta contribution par poste dans `/fantasy classement`. L’option `journee` permet de revoir une semaine déjà verrouillée. Le classement reste provisoire tant que des manches sont attendues ou que la semaine est en cours.
@@ -18,7 +18,7 @@
 - Pour protéger une nouvelle ligue, active `prive` dans `/fantasy create`. Communique le numéro et le code aux invités. Ils utilisent `/fantasy join` avec `code`. Une ligue privée reste masquée aux non-inscrits. `/fantasy gestion ligue` permet de renouveler le code ou de rendre l’accès public.
 - Dans une ligue privée, active les annonces dans un salon dont les permissions Discord sont réservées aux participants avec `/fantasy gestion salon`. Le bot ne modifie pas les permissions du salon.
 - Programme la draft avec `/fantasy gestion programmer` en indiquant une date comme `15/01/2027 20:30` en heure de Paris. Les participants inscrits, y compris ceux qui arrivent après la programmation, reçoivent une invitation si les annonces et les MP sont disponibles. La valeur `annuler` retire la programmation. Si les conditions manquent à l’heure prévue, le bot annonce le report. Le propriétaire peut alors choisir un nouveau créneau.
-- Avec `/fantasy club favoris`, ajoute jusqu’à 15 joueurs ou équipes par ordre de préférence. À expiration du délai, le bot retient le premier choix libre et légal puis utilise la sélection automatique habituelle si aucun favori ne convient.
+- Avec `/fantasy club favoris`, ajoute jusqu’à 15 joueurs ou équipes par ordre de préférence. Dès que ton délai expire, tu peux encore consulter tes favoris mais tu dois attendre le choix automatique pour les modifier. Le bot retient le premier choix libre et légal puis utilise la sélection automatique habituelle si aucun favori ne convient.
 
 ## Gérer son équipe
 
@@ -35,7 +35,9 @@ Ouvre `/fantasy accueil` après la draft. Le tableau de bord privé indique ton 
 
 Le marché fonctionne sans budget ni file d’attente. La première transaction valide obtient la recrue. Un joueur remplace un joueur et une équipe remplace une équipe. Le poste libéré et la diversité des titulaires doivent rester valides. Une libération annule les offres en attente sur ce choix. Le joueur libéré est immédiatement disponible.
 
-Pendant le verrouillage, `/fantasy club plan` prépare la semaine suivante. Choisis un remplaçant par poste, répète la commande pour ajouter d’autres postes, ou consulte le plan sans argument. L’option `effacer` le réinitialise. Les changements ne sont appliqués que pendant la prochaine semaine ouverte, après vérification des titulaires, des disponibilités et de l’échéance. Le plan expire si la semaine passe sans fenêtre valide. Une opération manuelle sur l’effectif retire le plan restant.
+Pendant le verrouillage, `/fantasy club plan` prépare la semaine suivante. Choisis un remplaçant par poste, répète la commande pour ajouter d’autres postes, ou consulte le plan sans argument. L’option `effacer` le réinitialise.
+
+À l’ouverture de la semaine suivante, le bot vérifie la disponibilité des joueurs, l’échéance et la composition finale. Il applique tous les remplacements au même instant ou annule tout le plan. L’ordre de lecture des postes ne change donc pas la validité du plan. Le plan expire si la semaine passe sans fenêtre valide. Une opération manuelle sur l’effectif retire le plan restant.
 
 `/fantasy club carte` produit une carte PNG privée de ta composition ou des résultats d’une journée. Sans numéro de journée, la commande prend ton effectif actuel ou les derniers duels. Les résultats hebdomadaires sont aussi publiés dans le salon configuré avec une carte si le bot peut joindre des fichiers.
 
@@ -53,7 +55,7 @@ La simulation cherche la meilleure composition légale de chaque manager avec so
 2. Consulte `/fantasy echange liste` pour retrouver tes offres en cours même si les messages privés sont désactivés. Chaque nom de manager est suivi de ce qu’il donne.
 3. Le destinataire utilise `/fantasy echange accepter` ou `/fantasy echange refuser`. L’expéditeur peut retirer son offre avec `/fantasy echange annuler`. Le numéro de l’offre est proposé automatiquement.
 4. Après acceptation, vérifie `/fantasy roster`. Les échanges entre postes différents sont possibles si les deux effectifs restent valides. Si nécessaire, un remplaçant prend le poste laissé libre. Le bot vérifie les deux compositions au moment de proposer puis au moment de conclure.
-5. Tous les membres du serveur peuvent consulter les échanges conclus avec `/fantasy echange liste historique:true`. Les offres en cours sont visibles uniquement des deux managers concernés.
+5. Consulte les échanges conclus avec `/fantasy echange liste historique:true`. Dans une ligue publique, tout le serveur y a accès. Dans une ligue privée, seuls les inscrits ont accès à cet historique et au détail des tours de draft. Les offres en cours sont visibles uniquement des deux managers concernés.
 
 Les offres expirent au premier match de la semaine. Une acceptation rend caduques les autres offres concernant les deux joueurs ou équipes transférés. Les points des semaines précédentes restent acquis à leur propriétaire de l’époque.
 
@@ -83,7 +85,7 @@ Seules les journées validées alimentent le classement des confrontations. Une 
 Une journée est figée après la fin de la semaine, avec les trois calendriers principaux à jour, les séries terminées, toutes les manches attendues importées et les effectifs complets. Les corrections suivantes sont réservées au propriétaire.
 
 1. Consulte `/fantasy bilan` dans la vue des manches et relève le numéro de manche et le nom du joueur ou de l’équipe.
-2. Pour une journée déjà figée, utilise `/fantasy gestion saison` avec l’action `rouvrir` et son numéro de journée.
+2. Pour une journée déjà figée, utilise `/fantasy gestion saison` avec l’action `rouvrir` et son numéro de journée. Le bot vérifie qu’il peut encore recalculer la journée complète. Si son unique série a été annulée ou qu’une manche manque, il refuse la réouverture et conserve le résultat validé.
 3. Utilise `/fantasy gestion corriger` avec `manche`, `nom`, `champ`, `valeur` et `motif`. La valeur remplace la statistique dans cette saison uniquement. L’auteur, le motif et la date sont conservés.
 4. Vérifie le classement puis choisis `valider` dans `/fantasy gestion saison`. Une journée rouverte reste provisoire jusqu’à cette validation explicite.
 5. Pour clôturer le split, choisis `terminer` avec confirmation une fois toutes les journées commencées validées. L’archivage est définitif. L’action `split` avec un nouveau nom rouvre les inscriptions en conservant les managers. Les choix repartent à zéro.
@@ -104,7 +106,14 @@ Une journée est figée après la fin de la semaine, avec les trois calendriers 
 
 ## Exploitation
 
-Le bot utilise la connexion PostgreSQL `API_SQL`. La première synchronisation installe en transaction [le calendrier et les scores](../fonctions/fantasy/season_2027.sql), [les outils de gestion](../fonctions/fantasy/operations.sql) et [l’extension de ligue](../fonctions/fantasy/club.sql). Les ligues, drafts et historiques existants sont conservés. Si le bot ne peut pas modifier le schéma, le propriétaire PostgreSQL doit appliquer les migrations manquantes dans cet ordre. Sur une **base vide uniquement**, installer d’abord [le socle minimal](../scripts/create_fantasy.sql).
+Le bot utilise la connexion PostgreSQL `API_SQL`. Sur une **base vide uniquement**, installer d’abord [le socle minimal](../scripts/create_fantasy.sql). À la première synchronisation, le bot applique automatiquement les migrations manquantes dans une même transaction. Si le rôle du bot ne peut pas modifier le schéma, le propriétaire PostgreSQL peut les appliquer dans cet ordre.
+
+1. [Calendrier et scores](../fonctions/fantasy/season_2027.sql)
+2. [Outils de gestion](../fonctions/fantasy/operations.sql)
+3. [Extension de ligue](../fonctions/fantasy/club.sql)
+4. [Reprise des anciennes drafts](../fonctions/fantasy/draft_history.sql) · version 3 de `fantasy.operation_version`
+
+La version 3 complète les postes et championnats manquants sans écraser les choix déjà renseignés. Elle privilégie le poste d’origine du titulaire et utilise le poste connu du joueur pour un remplaçant sans poste enregistré. Pour retrouver le championnat, elle consulte l’historique des équipes à la date du choix. Si cette date manque, elle utilise la première composition issue de la draft ou, à défaut, le début de la draft. Si le championnat reste introuvable au calcul des scores, le bot indique le joueur dont il faut vérifier l’historique.
 
 | Travail | Fréquence | Protection |
 | --- | --- | --- |
@@ -114,11 +123,13 @@ Le bot utilise la connexion PostgreSQL `API_SQL`. La première synchronisation i
 
 Les trois imports sont vérifiés au démarrage puis toutes les 15 minutes. Les tentatives et erreurs figurent dans `fantasy.sync_job`. La fraîcheur du calendrier est suivie séparément pour chaque championnat dans `fantasy.schedule_coverage`. Si Leaguepedia est indisponible ou omet un championnat, le bot consulte [le calendrier LoL Esports](https://lolesports.com/en-US/schedule) pour les horaires de secours. La validation des journées attend le retour de la source principale.
 
-Les statistiques proviennent des feuilles de match Leaguepedia associées aux données Riot V5. Une manche sans statistiques complètes reste en attente. Les points provisoires sont recalculés à la consultation. Les résultats validés sont relus depuis `fantasy.round_report`.
+Au retour de Leaguepedia, le bot rapproche les séries de secours par championnat et par paire d’équipes. Il reconnaît un report sur une autre semaine si l’affiche est unique dans le même split chez les deux sources. Il retire le doublon en conservant la première échéance enregistrée. Une réponse partielle conserve les autres affiches de secours. La supervision quotidienne signale les séries sans correspondance plus de 12 h après leur horaire si Leaguepedia couvre à nouveau cette période. La prochaine échéance affichée ignore les semaines sans série active.
+
+Les statistiques proviennent des feuilles de match Leaguepedia associées aux données Riot V5. Une page V5 manquante ou invalide laisse la manche en attente. Le bot consigne le motif dans `fantasy.result_issue`, enregistre les autres manches valides et réessaie lors des passages suivants. Une fois la manche importée, le bot efface le signalement correspondant. Les points provisoires sont recalculés à la consultation. Les résultats validés sont relus depuis `fantasy.round_report`.
 
 - `/fantasy_db_status` vérifie les colonnes, les volumes et la dernière synchronisation de chaque tâche.
 - `/fantasy_update_db` relance les trois tâches, avec un délai de deux minutes entre deux tentatives manuelles.
-- Les seuils de disponibilité sont dans [leaguepedia.py](../fonctions/fantasy/providers/leaguepedia.py). Tant qu’un championnat est incomplet, le dernier ensemble validé est conservé. Sans effectifs disponibles, les inscriptions restent possibles.
+- Les seuils de disponibilité sont dans [leaguepedia.py](../fonctions/fantasy/providers/leaguepedia.py). Les inscriptions restent ouvertes si les effectifs sont incomplets. Une draft manuelle ou programmée exige un premier succès de la tâche `pool` pour la source `leaguepedia-2027`, même si les effectifs de l’année précédente figurent encore en base. En cas de panne ultérieure, la dernière liste 2027 validée reste utilisable.
 
 ## Rattraper une manche manquante
 
@@ -133,4 +144,4 @@ L’import conserve l’auteur et le motif. Une même série et un même numéro
 
 ## Tests
 
-`python -m pytest -q tests/test_fantasy.py tests/test_fantasy_postgres.py` lance les tests. Le test d’intégration nécessite `FANTASY_TEST_DATABASE_URL` vers une base dédiée nommée `fantasy_test` sans schéma `fantasy`. Il crée puis supprime uniquement son schéma de test. Le workflow GitHub Actions fournit PostgreSQL 16 sans connexion au bot ni à Leaguepedia.
+`python -m pytest -q tests/test_fantasy.py tests/test_fantasy_postgres.py tests/test_fantasy_recovery.py` lance les tests, y compris les scénarios de reprise du calendrier et des résultats. Les tests d’intégration nécessitent `FANTASY_TEST_DATABASE_URL` vers une base dédiée nommée `fantasy_test` sans schéma `fantasy`. Ils créent puis suppriment uniquement leur schéma de test. Le workflow GitHub Actions fournit PostgreSQL 16 sans connexion au bot ni à Leaguepedia.

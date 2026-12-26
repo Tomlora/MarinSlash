@@ -310,6 +310,16 @@ def get_league(*, league_id: int, guild_id: int, viewer=None) -> LeagueView:
 
 
 def check_draft_pool(connection: Connection, managers: int) -> None:
+    # Un ancien vivier peut encore être actif à la première synchronisation.
+    # Une panne ultérieure conserve la dernière synchronisation 2027 réussie.
+    connection.execute(text("SELECT pg_advisory_xact_lock_shared(20270116)"))
+    if not connection.execute(
+        text("""SELECT 1 FROM fantasy.sync_job
+                WHERE kind='pool' AND source='leaguepedia-2027' AND last_success_at IS NOT NULL""")
+    ).scalar():
+        raise FantasyServiceError(
+            "Effectifs 2027 incomplets. Attends la première synchronisation réussie dans `/fantasy status`."
+        )
     counts = connection.execute(
         text("""
         WITH pool AS (
@@ -774,6 +784,8 @@ def pick_asset(
     try:
         with transaction() as connection:
             league = _league_row(connection, league_id, guild_id, for_update=True)
+            if _due_draft is None:
+                check_view(connection, league, discord_user_id)
             if league.status != "draft":
                 raise FantasyServiceError("Aucun draft n'est actuellement actif pour cette Fantasy.")
 
@@ -892,10 +904,10 @@ def pick_asset(
                     """
                     INSERT INTO fantasy.draft_pick
                         (draft_id, overall_pick, round_number, manager_id, player_id, team_id,
-                         draft_role, draft_competition)
+                         draft_role, draft_competition, picked_at)
                     VALUES
                         (:draft_id, :overall_pick, :round_number, :manager_id, :player_id, :team_id,
-                         :role, :competition)
+                         :role, :competition, clock_timestamp())
                     """
                 ),
                 {

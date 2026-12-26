@@ -1,6 +1,7 @@
 """Persist the published calendar and keep a conservative deadline per Fantasy week."""
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -25,6 +26,67 @@ def advance_deadline(connection, at, cutoff):
         ON CONFLICT (starts_at) DO UPDATE SET locks_at=EXCLUDED.locks_at
         WHERE w.locks_at > EXCLUDED.locks_at
     """), dict(start=start, end=end, cutoff=max(start, cutoff)))
+
+
+def _retire_backups(conn):
+    """Rapprocher les affiches sans effacer les autres séries d'une réponse partielle."""
+
+    def pairing(code, a, b):
+        names = frozenset((label or "").strip().casefold() for label in (a, b))
+        if len(names) == 2 and not names.intersection({"", "tbd", "?"}):
+            return code, names
+
+    # Le calendrier public peut nommer le split « Winter » là où
+    # Leaguepedia fournit « LEC 2027 Winter ».
+    prefixes = {c.value.casefold() for c in Competition} | {str(YEAR)}
+
+    def split_name(match):
+        return tuple(word for word in (match.tournament or "").casefold().split() if word not in prefixes)
+
+    # Comparer les deux calendriers persistés après insertion, y compris si une
+    # nouvelle panne fait réapparaître un ancien horaire de secours.
+    primary = defaultdict(list)
+    backups = defaultdict(list)
+    for row in conn.execute(text("""
+        SELECT id,external_id,competition_code,team1_label,team2_label,scheduled_at_utc,tournament,status
+        FROM fantasy.match_schedule
+        WHERE scheduled_at_utc>=:start AND scheduled_at_utc<:end
+    """), dict(start=START, end=END)):
+        key = pairing(row.competition_code, row.team1_label, row.team2_label)
+        if key:
+            target = backups if row.external_id.startswith("riot:") else primary
+            target[key].append(row)
+
+    def week(match):
+        return week_bounds(match.scheduled_at_utc)[0]
+
+    retired = []
+    for key, rows in backups.items():
+        published = primary.get(key, [])
+        if not published:
+            continue
+        main_weeks = Counter(map(week, published))
+        backup_weeks = Counter(map(week, rows))
+        main_counts = Counter(map(split_name, published))
+        backup_counts = Counter(map(split_name, rows))
+        for row in rows:
+            if row.status not in LOCKABLE_STATUSES:
+                continue
+            # Une réponse partielle ne peut pas retirer plusieurs matchs retour
+            # pour une seule affiche publiée, même lors d'une nouvelle tentative.
+            start = week(row)
+            if main_weeks[start] >= backup_weeks[start]:
+                retired.append(row.id)
+                continue
+            split = split_name(row)
+            if split and not main_weeks[start] and backup_counts[split] == main_counts[split] == 1:
+                moved = next(m for m in published if split_name(m) == split)
+                if not backup_weeks[week(moved)]:
+                    retired.append(row.id)
+    if retired:
+        conn.execute(text("""
+            UPDATE fantasy.match_schedule SET status='cancelled', updated_at=now() WHERE id=ANY(:ids)
+        """), dict(ids=retired))
 
 
 def store_schedule(matches: list[ProviderMatch]) -> int:
@@ -62,14 +124,8 @@ def store_schedule(matches: list[ProviderMatch]) -> int:
                     AND scheduled_at_utc BETWEEN :first AND :last
                 """), dict(code=code, first=first, last=last)).scalars()
                 known = {week_bounds(at)[0] for at in existing}
-                rows = [r for r in rows if r["code"] != code or week_bounds(r["at"])[0] not in known]
-            else:
-                conn.execute(text("""
-                    UPDATE fantasy.match_schedule SET status='cancelled'
-                    WHERE competition_code=:code AND external_id LIKE 'riot:%'
-                      AND scheduled_at_utc>=:first AND scheduled_at_utc<:last
-                      AND status<>'cancelled'
-                """), dict(code=code, first=week_bounds(min(dates))[0], last=week_bounds(max(dates))[1]))
+                rows = [r for r in rows if r["code"] != code or not r["key"].startswith("riot:")
+                        or week_bounds(r["at"])[0] not in known]
             conn.execute(text("""
                 INSERT INTO fantasy.schedule_coverage
                     (competition_code,refreshed_at,window_start,window_end,source)
@@ -103,6 +159,7 @@ def store_schedule(matches: list[ProviderMatch]) -> int:
                   (EXCLUDED.scheduled_at_utc,EXCLUDED.team1_label,EXCLUDED.team2_label,
                    EXCLUDED.status,EXCLUDED.best_of,EXCLUDED.games_expected,EXCLUDED.tournament)
         """), rows)
+        _retire_backups(conn)
     return len(matches)
 
 
@@ -159,7 +216,10 @@ def read_calendar(conn, *, offset=0, for_update=False) -> Calendar:
         SELECT competition_code,count(*) FROM fantasy.pro_team WHERE active GROUP BY competition_code
     """)).all())
     next_lock = conn.execute(text("""
-        SELECT min(locks_at) FROM fantasy.play_week WHERE starts_at>=:end
+        SELECT min(locks_at) FROM fantasy.play_week w WHERE starts_at>=:end
+        AND EXISTS (SELECT FROM fantasy.match_schedule m
+                    WHERE m.scheduled_at_utc>=w.starts_at AND m.scheduled_at_utc<w.ends_at
+                      AND m.status IN ('scheduled','live','completed'))
     """), {"end": end}).scalar()
     notice = conn.execute(text("""
         SELECT last_error FROM fantasy.sync_job WHERE kind='pool' AND source='leaguepedia-2027'

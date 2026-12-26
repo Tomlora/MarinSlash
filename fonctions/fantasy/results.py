@@ -134,13 +134,23 @@ def _save_game(conn, game: ProviderGame) -> bool:
     return True
 
 
-def store_games(series, games) -> int:
+def _report_issue(conn, issue):
+    conn.execute(
+        text("""INSERT INTO fantasy.result_issue(external_id,series,reason)
+            VALUES (:key,:series,:reason) ON CONFLICT (external_id) DO UPDATE SET reason=EXCLUDED.reason"""),
+        issue,
+    )
+
+
+def store_games(series, games, rejected=()) -> int:
     with transaction() as conn:
         conn.execute(text("SELECT pg_advisory_xact_lock(20270117)"))
         conn.execute(
             text("UPDATE fantasy.match_schedule SET checked_at=now() WHERE external_id=ANY(:ids)"),
             {"ids": list(series)},
         )
+        for issue in rejected:
+            _report_issue(conn, issue)
         count = 0
         for game in games:
             args = dict(
@@ -160,11 +170,7 @@ def store_games(series, games) -> int:
                 AttributeError,
             ) as exc:
                 reason = str(exc) if isinstance(exc, FantasySyncError) else type(exc).__name__
-                conn.execute(
-                    text("""INSERT INTO fantasy.result_issue(external_id,series,reason)
-                        VALUES (:key,:series,:reason) ON CONFLICT (external_id) DO UPDATE SET reason=EXCLUDED.reason"""),
-                    dict(args, reason=reason),
-                )
+                _report_issue(conn, dict(args, reason=reason))
                 continue
             count += int(added)
             conn.execute(text("DELETE FROM fantasy.result_issue WHERE external_id=:key"), args)

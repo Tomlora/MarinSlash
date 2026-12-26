@@ -74,9 +74,11 @@ async def run_job(kind):
         series = await asyncio.to_thread(pending_series)
         if not series:
             return "à jour pour les séries publiées"
-        games = await fetch_games(series)
-        count = await asyncio.to_thread(store_games, series, games)
-        return f"{count} nouvelles manches · données manquantes revérifiées automatiquement"
+        rejected = []
+        games = await fetch_games(series, rejected=rejected)
+        count = await asyncio.to_thread(store_games, series, games, rejected)
+        issues = f" · {len(rejected)} manche(s) V5 rejetée(s)" if rejected else ""
+        return f"{count} nouvelles manches{issues} · données manquantes revérifiées automatiquement"
     pool = await sync_player_pool(LeaguepediaPlayerProvider())
     return f"{pool.teams_seen} équipes · {pool.players_seen} joueurs"
 

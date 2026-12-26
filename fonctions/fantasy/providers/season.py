@@ -64,6 +64,8 @@ class LeaguepediaSchedule(ScheduleProvider):
 
 
 def _champion(name):
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Champion manquant")
     key = re.sub("[^a-z0-9]", "", name.lower())
     return {"monkeyking": "wukong", "nunuwillump": "nunu", "renataglasc": "renata"}.get(key, key)
 
@@ -104,7 +106,9 @@ def parse_game(rows: list[dict], data: dict, competition: Competition) -> Provid
     )
 
 
-async def fetch_games(series: dict[str, Competition]) -> list[ProviderGame]:
+async def fetch_games(
+    series: dict[str, Competition], *, rejected: list[dict[str, str]] | None = None
+) -> list[ProviderGame]:
     """Petit lot de séries ayant des manches à rattraper, y compris après un arrêt."""
     if not series:
         return []
@@ -120,7 +124,7 @@ async def fetch_games(series: dict[str, Competition]) -> list[ProviderGame]:
     grouped = defaultdict(list)
     for item in rows:
         row = item["title"]
-        if row.get("RiotPlatformGameId") and row["MatchId"] in series:
+        if row.get("RiotPlatformGameId") and row.get("MatchId") in series:
             grouped[row["RiotPlatformGameId"]].append(row)
     if not grouped:
         return []
@@ -128,16 +132,26 @@ async def fetch_games(series: dict[str, Competition]) -> list[ProviderGame]:
         "action": "query", "format": "json", "prop": "revisions", "rvprop": "content",
         "rvslots": "main", "titles": "|".join(f"V5 data:{key}" for key in grouped),
     })
-    games = []
+    # Parcourir les manches demandées, afin d'identifier aussi une page manquante
+    # ou sans titre sans interrompre le traitement des autres réponses.
+    pages = {}
     for page in payload["query"]["pages"].values():
-        key = page["title"].split(":", 1)[1].replace(" ", "_")
+        if isinstance(page, dict) and isinstance(page.get("title"), str):
+            key = page["title"].partition(":")[2].replace(" ", "_")
+            pages[key] = page
+    games = []
+    for key, group in grouped.items():
+        first = group[0]
         try:
+            page = pages[key]
             data = json.loads(page["revisions"][0]["slots"]["main"]["*"])
-            group = grouped[key]
             if str(data["gameId"]) != key.rsplit("_", 1)[-1]:
-                continue
-            games.append(parse_game(group, data, series[group[0]["MatchId"]]))
-        except (KeyError, ValueError, TypeError, IndexError):
-            # Une seule page absente ne doit pas retarder toutes les autres séries.
-            continue
+                raise ValueError("Identifiant Riot incohérent")
+            games.append(parse_game(group, data, series[first["MatchId"]]))
+        except (KeyError, ValueError, TypeError, IndexError, AttributeError, OverflowError, OSError) as exc:
+            if rejected is not None:
+                reason = "Page V5 absente" if key not in pages else f"Données V5 invalides ({type(exc).__name__})"
+                if type(exc) is ValueError:
+                    reason = str(exc)[:200]
+                rejected.append(dict(key=first.get("GameId") or key, series=first["MatchId"], reason=reason))
     return games
