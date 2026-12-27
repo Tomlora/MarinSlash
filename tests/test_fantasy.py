@@ -51,6 +51,70 @@ def test_equal_duels_despite_different_byes():
     assert len({tie_break(r) for _, r in table}) == 1
 
 
+def test_advanced_views_ignore_open_rounds_and_byes():
+    from fonctions.fantasy import advisor, analysis, demo
+    from fonctions.fantasy.standings import closed_duels
+
+    board, _, _ = demo.simulate(3, 7)
+    last, pairs = board.rounds[-1]
+    board.rounds[-1] = replace(last, closed=False), pairs
+    assert len(closed_duels(board)) == 6
+    assert "5 dernières" in analysis.power_ranking(board)
+    assert "provisoire" in analysis.live(board, 1, None)
+    assert "exempt" in analysis.live(board, 1, None)
+    with pytest.raises(FantasyServiceError):
+        analysis.live(board, 1, 8)
+    history = [{"duels": [((8, 1), (7, 4))]}, {"champions": [7]}]
+    result = analysis.rivalries(history, [((7, 6), (8, 6))], 1)
+    assert "1 / 1 / 0" in result and "+3.00" in result and "sans détail" in result
+    assert advisor.project([10, 4], 3, "classic_sum") == 21
+    assert advisor.project([10, 4], 3, "normalized") == 7
+    assert advisor.project([10], 0, "normalized") == 0
+    assert advisor.project([], 3, "classic_sum") == 0
+
+
+def test_career_views_pagination_and_shared_titles():
+    from fonctions.fantasy import analysis
+
+    summary = {"totals": [(i, 42) for i in range(12)], "champions": [0, 1]}
+    assert "page 1/2" in analysis.hall_of_fame([summary], 1)
+    assert "2 titre(s)" in analysis.hall_of_fame([summary, summary], 1)
+    assert "<@11>" in analysis.hall_of_fame([summary], 2)
+    with pytest.raises(FantasyServiceError):
+        analysis.hall_of_fame([summary], 3)
+    assert len(analysis.rivalries([], [((1, 4), (i, 5)) for i in range(2, 31)], 2)) < 1990
+
+
+def test_advisor_uses_next_published_week_after_lock(monkeypatch):
+    from fonctions.fantasy import advisor
+
+    next_match = WED + timedelta(weeks=3)
+    closed = Calendar(WED, *week_bounds(WED), WED, WED, (object(),), {}, next_match)
+    upcoming = Calendar(WED, *week_bounds(next_match), next_match, WED, (object(),), {}, None)
+    def calendar_for(conn, *, offset):
+        assert offset == 3
+        return upcoming
+
+    monkeypatch.setattr(advisor.calendar, "read_calendar", calendar_for)
+    assert advisor._target_week(None, closed) == upcoming
+    with pytest.raises(FantasyServiceError, match="Aucune prochaine semaine"):
+        advisor._target_week(None, replace(closed, next_lock=None))
+
+
+def test_draft_review_credits_the_drafter_after_trades():
+    from fonctions.fantasy.analysis import draft_review
+
+    picks = [
+        SimpleNamespace(manager_id=1, overall_pick=10, name="Orion", role="TOP", round_number=5),
+        SimpleNamespace(manager_id=2, overall_pick=1, name="Aster", role="TOP", round_number=1),
+    ]
+    week = SimpleNamespace(closed=True, data={"1": [{"pick": 1, "score": 2}], "2": [{"pick": 10, "score": 9}]})
+    board = SimpleNamespace(name="Test", users={1: 7, 2: 8}, rounds=[(week, [])])
+    body = draft_review(board, picks)
+    assert "<@7> · **10.0/10**" in body
+    assert "Orion · <@7> · +7.00" in body
+
+
 @pytest.mark.parametrize("count", range(2, 9))
 def test_demo_cards_and_forecast(count):
     from fonctions.fantasy import demo, cards, forecast
@@ -272,6 +336,9 @@ def test_discord_commands_and_calendar(monkeypatch):
     } <= commands.keys()
     assert {"nom", "comparer"} <= commands["fantasy joueur"].autocomplete_callbacks.keys()
     assert {"fantasy_reprise", "fantasy_alertes"} <= commands.keys()
+    assert len(cog.panel.PAGES) <= 25
+    choices = next(o for o in commands["fantasy bilan"].options if str(o.name) == "vue").choices
+    assert {"direct", "forme", "assistant", "draft", "rivalites", "palmares"} <= {c.value for c in choices}
     check_trade_commands(commands, monkeypatch, cog)
     cal = Calendar(WED, *week_bounds(WED), None, None, (), {}, None)
     assert "suspendus" in deadline_text(cal)
@@ -316,6 +383,13 @@ def check_trade_commands(commands, monkeypatch, cog):
     propose = commands["fantasy echange proposer"]
     asyncio.run(propose.autocomplete_callbacks["recois"](ctx))
     ctx.send.assert_awaited_once_with([{"name": "Joueur", "value": "j:2"}])
+    ctx.send.reset_mock()
+    simulate = commands["fantasy echange simuler"]
+    assert {"donne", "recois"} <= simulate.autocomplete_callbacks.keys()
+    monkeypatch.setattr(cog.advisor, "simulate", lambda **kw: "Simulation privée")
+    asyncio.run(simulate.callback(ctx, 42, manager, "j:1", "j:2"))
+    assert ctx.send.call_args.kwargs["ephemeral"]
+    manager.send.assert_not_awaited()
     ctx.send.reset_mock()
     monkeypatch.setattr(cog.trades, "propose", lambda **kw: cog.trades.Offer(33, "A", "B", WED))
     asyncio.run(propose.callback(ctx, 42, manager, "j:1", "j:2"))

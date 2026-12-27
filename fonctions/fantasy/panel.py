@@ -14,6 +14,12 @@ from .standings import standings
 
 PAGES = {
     "accueil": "Mon équipe",
+    "direct": "Journée en direct",
+    "assistant": "Composition suggérée",
+    "forme": "Classement de forme",
+    "draft": "Note de la draft",
+    "rivalites": "Rivalités entre managers",
+    "palmares": "Palmarès de la ligue",
     "marche": "Marché des agents libres",
     "calendrier": "Calendrier",
     "classement": "Points Fantasy",
@@ -115,6 +121,8 @@ def render(*, view="accueil", page=1, role="", code="", selected="", release="",
         body = "\n".join(lines)
     elif view in PAGES:
         body = insights.report(**keys, view=view, page=page)
+        if view == "direct":
+            components.append(ui.ActionRow(button("direct", "Actualiser les scores")))
     else:
         raise FantasyServiceError("Vue inconnue.")
     return body[:1990], components

@@ -17,7 +17,7 @@ from interactions import (
     slash_command,
 )
 
-from fonctions.fantasy import insights, management, market, panel, trades
+from fonctions.fantasy import advisor, insights, management, market, panel, trades
 from fonctions.fantasy.standings import correct, finalize
 from fonctions.fantasy.calendar import get_calendar
 from fonctions.fantasy.display import calendar_text, lineup_text, standings_text
@@ -69,6 +69,15 @@ def option(name, description, kind=OptionType.STRING, *, required=True, choices=
     if choices:
         extra["choices"] = [SlashCommandChoice(name=label, value=value) for value, label in choices.items()]
     return SlashCommandOption(name=name, description=description, type=kind, required=required, **extra)
+
+
+def trade_options():
+    return [
+        league_option(),
+        option("manager", "Manager de la même ligue", OptionType.USER),
+        option("donne", "Ce que tu proposes", autocomplete=True),
+        option("recois", "Ce que tu souhaites recevoir", autocomplete=True),
+    ]
 
 
 class FantasyLoL(Extension):
@@ -144,6 +153,8 @@ class FantasyLoL(Extension):
         try:
             if action in ("view", "refresh"):
                 args = dict(view=ctx.values[0] if action == "view" else "accueil")
+            elif action == "direct":
+                args = dict(view="direct")
             elif action == "opponent":
                 args = dict(view="opponent", selected=extra)
             elif action == "market":
@@ -227,7 +238,7 @@ class FantasyLoL(Extension):
 
     @fantasy.subcommand(
         "bilan",
-        sub_cmd_description="Duels, équipe type, records, simulation et archives",
+        sub_cmd_description="Direct, assistant, forme, draft, rivalités, simulations et archives",
         options=[
             league_option(),
             option(
@@ -236,6 +247,12 @@ class FantasyLoL(Extension):
                 choices={
                     key: panel.PAGES[key]
                     for key in (
+                        "direct",
+                        "assistant",
+                        "forme",
+                        "draft",
+                        "rivalites",
+                        "palmares",
                         "duels",
                         "simulation",
                         "equipe",
@@ -251,10 +268,12 @@ class FantasyLoL(Extension):
                 },
             ),
             option("journee", "Dernière par défaut", OptionType.INTEGER, required=False, min_value=1),
-            option("page", "Détail ou archives", OptionType.INTEGER, required=False, min_value=1),
+            option("page", "Détail, archives, rivalités ou palmarès", OptionType.INTEGER, required=False, min_value=1),
         ],
     )
     async def review(self, ctx: SlashContext, league_id: int, vue: str, journee: int = None, page: int = 1):
+        if vue == "direct" and journee is None:
+            return await self._run(ctx, panel.render, **self._trade_args(ctx, league_id), view=vue)
         await self._run(
             ctx, insights.report, **self._trade_args(ctx, league_id), view=vue, number=journee, page=page or 1
         )
@@ -688,21 +707,22 @@ class FantasyLoL(Extension):
         )
 
     @echange.subcommand(
+        "simuler",
+        sub_cmd_description="Estimer en privé l’effet d’un échange sur les deux équipes sans envoyer d’offre",
+        options=trade_options(),
+    )
+    async def trade_simulate(
+        self, ctx: SlashContext, league_id: int, manager: interactions.Member, donne: str, recois: str
+    ):
+        await self._run(
+            ctx, advisor.simulate, **self._trade_args(ctx, league_id),
+            recipient=int(manager.id), offered=donne, requested=recois,
+        )
+
+    @echange.subcommand(
         "proposer",
         sub_cmd_description="Propose un joueur ou une équipe contre un autre du même type",
-        options=[
-            league_option(),
-            SlashCommandOption(name="manager", type=OptionType.USER, description="Manager de la même ligue"),
-            SlashCommandOption(
-                name="donne", type=OptionType.STRING, description="Ce que tu proposes", autocomplete=True
-            ),
-            SlashCommandOption(
-                name="recois",
-                type=OptionType.STRING,
-                description="Ce que tu souhaites recevoir",
-                autocomplete=True,
-            ),
-        ],
+        options=trade_options(),
     )
     async def trade_propose(
         self, ctx: SlashContext, league_id: int, manager: interactions.Member, donne: str, recois: str
@@ -734,6 +754,8 @@ class FantasyLoL(Extension):
             notice = "Message privé impossible. L’offre reste accessible dans `/fantasy echange liste`."
         await ctx.send(f"✅ {details}\n{notice}", ephemeral=True)
 
+    @trade_simulate.autocomplete("donne")
+    @trade_simulate.autocomplete("recois")
     @trade_propose.autocomplete("donne")
     @trade_propose.autocomplete("recois")
     async def trade_assets(self, ctx: interactions.AutocompleteContext):

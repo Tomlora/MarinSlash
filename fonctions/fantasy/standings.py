@@ -74,6 +74,11 @@ def duel_table(users, rounds):
     return sorted(stats.items(), key=lambda item: tie_break(item[1]), reverse=True)
 
 
+def closed_duels(board):
+    """Conserver les identifiants Discord de fin de split, même après un remplacement."""
+    return [pair for week, duels in board.rounds if week.closed for pair in duels if len(pair) == 2]
+
+
 def tie_break(row):
     # Une exemption ne doit pas réduire les chances de titre dans un cycle partiel.
     played = sum(row[1:4]) or 1
@@ -133,9 +138,7 @@ def _weeks(conn, season):
     ).all()
 
 
-def _open_scores(conn, season, mode, starts):
-    if not starts:
-        return {}
+def corrections(conn, season):
     edits = defaultdict(dict)
     for r in conn.execute(
         text("""
@@ -144,6 +147,13 @@ def _open_scores(conn, season, mode, starts):
         dict(season=season.id),
     ):
         edits[r.game_id, r.kind, r.asset_id][r.field] = r.value
+    return edits
+
+
+def _open_scores(conn, season, mode, starts):
+    if not starts:
+        return {}
+    edits = corrections(conn, season)
     assets = defaultdict(lambda: defaultdict(dict))
     rows = conn.execute(
         text("""
@@ -403,7 +413,12 @@ def finalize(*, league_id, guild_id, discord_user_id, action, number=None):
             raise FantasyServiceError("Toutes les journées commencées doivent être clôturées.")
         winners = [u for u, row in board.table if tie_break(row) == tie_break(board.table[0][1])]
         prizes = awards(board)
-        summary = dict(champions=winners, table=board.table, totals=board.totals, awards=prizes)
+        summary = dict(
+            champions=winners, table=board.table, totals=board.totals, awards=prizes,
+            duels=closed_duels(board),
+            weekly={str(int(w.starts_at.timestamp())): [entry for pair in duels for entry in pair]
+                    for w, duels in board.rounds if w.closed and w.games},
+        )
         announce(
             conn,
             league,

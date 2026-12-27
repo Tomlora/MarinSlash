@@ -47,6 +47,31 @@ La vue Pronostics estime les chances des prochains adversaires à partir des cin
 
 La simulation cherche la meilleure composition légale de chaque manager avec son effectif de chaque semaine. Elle affiche le gain possible et le général théorique sans modifier les points officiels.
 
+## Suivre la journée et préparer la suivante
+
+Retrouve les six vues ci-dessous dans le menu de `/fantasy accueil` ou avec le paramètre `vue` de `/fantasy bilan`. Les réponses sont privées. Dans une ligue privée, le bot vérifie l’inscription du demandeur à chaque consultation. L’assistant et la simulation d’échange sont réservés aux managers de la ligue active.
+
+| Vue | Ce que tu peux consulter |
+| --- | --- |
+| Journée en direct | Scores des duels, écarts, exemptions et détail de tes titulaires. **Actualiser les scores** relit les manches importées. Les imports de résultats sont programmés toutes les 15 minutes. Utilise `journee` pour voir une journée précise. |
+| Classement de forme | Moyenne Fantasy sur les cinq dernières journées validées du split, ou moins en début de saison. Les scores pendant une exemption comptent. Les égalités partagent le même rang. |
+| Note de la draft | Chaque choix est comparé en points aux autres choix du même poste, équipe pro comprise. Une victoire vaut 10, un nul 5 et une défaite 0. La note du manager est la moyenne des notes de ses choix. Le bot relève jusqu’à trois bonnes affaires à partir du cinquième tour. |
+| Composition suggérée | Les cinq joueurs et l’équipe pro qui maximisent la projection de la prochaine journée jouable, en respectant les postes et les deux championnats obligatoires. La flèche indique qui faire entrer. |
+| Rivalités entre managers | Bilan des rencontres validées dans la ligue, tous splits confondus. Chaque ligne donne les victoires, nuls, défaites et l’écart cumulé du premier manager. Les exemptions sont exclues. |
+| Palmarès de la ligue | Titres, splits joués, trophées et points cumulés des saisons archivées. Un titre partagé revient à chacun des vainqueurs. |
+
+Pour la draft, les points suivent le choix d’origine même après un échange. Le bot compte chaque journée validée où le choix figure dans un effectif de la ligue, y compris sur le banc. Une journée passée sur le marché apporte zéro point.
+
+Les vues Rivalités et Palmarès acceptent `page` pour parcourir dix lignes à la fois. Lors d’un remplacement, le nouveau manager hérite des résultats de sa place pour le split en cours. Les identifiants Discord sont figés à la clôture du split. Les anciennes archives sans détail des duels alimentent encore le palmarès. La vue Rivalités signale combien de ces archives sont exclues.
+
+### Simuler un échange
+
+Avec `/fantasy echange simuler`, renseigne la ligue, le manager, le choix que tu donnes et celui que tu reçois. Le bot vérifie les deux effectifs avec les règles des échanges puis compare, pour chacun, la projection des titulaires avant et après le transfert ainsi que celle des meilleures compositions possibles. La simulation ne modifie aucun effectif et ne contacte personne. Utilise `/fantasy echange proposer` pour envoyer une offre pendant la fenêtre autorisée.
+
+L’assistant et la simulation utilisent la semaine ouverte ou, après le verrouillage, la prochaine semaine datée. Ils attendent un calendrier à jour. Pour chaque joueur et équipe, le bot calcule la moyenne des cinq dernières manches disponibles en 2027, avec les corrections du split. En mode classique, cette moyenne est multipliée par le nombre minimal de manches prévues pour les séries identifiées, soit une pour un BO1, deux pour un BO3 et trois pour un BO5. Un format inconnu compte pour une manche. En mode normalisé, le bot garde la moyenne par poste.
+
+Ces projections supposent que le joueur participe à chaque série identifiée de son équipe actuelle. Un remplaçant annoncé peut rester sur le banc. Un choix sans historique, sans série identifiée ou hors effectif compte pour zéro. Si aucune projection n’est disponible, le bot le signale. Les estimations restent indicatives et ne changent ni les scores officiels ni la composition.
+
 ## Échanger avec un autre manager
 
 **Un joueur contre un joueur ou une équipe professionnelle contre une équipe professionnelle.** Les lots et les échanges mixtes sont refusés.

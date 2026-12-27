@@ -11,6 +11,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 from fonctions.fantasy import (
+    advisor,
     automation,
     planning,
     journal,
@@ -188,7 +189,11 @@ def test_draft_swap_lock_score_and_replay(engine, drafted):
         [ProviderTeamGameStats("LFL0", True), ProviderTeamGameStats("LFL1", False)],
     )
     assert store_games(pending, [game]) == 1
+    before, controls = panel.render(**mine, view="direct")
+    assert "1 manche(s) importée(s)" in before and "provisoire" in before
+    assert "Actualiser" in controls[-1].to_dict()["components"][0]["label"]
     assert store_games(pending, [game, replace(game, external_game_id="m2", game_number=2)]) == 1
+    assert "2 manche(s) importée(s)" in insights.report(**mine, view="direct")
     assert not calendar.pending_series()
     ranking = standings(**mine)
     assert dict(ranking.totals) == {7: 12, 8: 0}
@@ -203,6 +208,65 @@ def test_draft_swap_lock_score_and_replay(engine, drafted):
     with engine.begin() as conn:
         conn.execute(text("UPDATE fantasy.season SET starts_at=clock_timestamp()"))
     assert not standings(**keys).rounds
+
+
+def test_advisor_projects_five_games_and_preserves_lineups(engine, drafted, monkeypatch):
+    keys, *_ = drafted
+    mine = dict(**keys, discord_user_id=7)
+    original = get_lineup(**mine).entries
+    assert "Pas encore de projection" in advisor.assistant(**mine)
+    assert "insuffisant" in advisor.simulate(**mine, recipient=8, offered="LEC0", requested="LEC1")
+    monkeypatch.setattr(calendar, "START", calendar.START - timedelta(days=7))
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE fantasy.match_schedule SET best_of=3 WHERE external_id='first'"))
+        conn.execute(text("""
+            INSERT INTO fantasy.match_schedule(external_id,competition_code,scheduled_at_utc,status)
+            VALUES ('previous','LFL',:at,'completed')
+        """), dict(at=calendar.START))
+        conn.execute(text("""
+            INSERT INTO fantasy.game (external_game_id,schedule_id,competition_code,source,started_at)
+            SELECT 'old' || n,m.id,'LFL','fixture',m.scheduled_at_utc+n*interval '1 hour'
+            FROM fantasy.match_schedule m CROSS JOIN generate_series(1,6) n WHERE external_id='previous'
+        """))
+        conn.execute(text("""
+            INSERT INTO fantasy.player_game_stats (game_id,player_id,kills)
+            SELECT g.id,p.id,CASE WHEN g.external_game_id='old1' THEN 30 ELSE 3 END
+            FROM fantasy.game g CROSS JOIN fantasy.pro_player p WHERE p.handle='LFL0TOP'
+        """))
+    suggestion = insights.report(**mine, view="assistant")
+    assert "LFL0TOP" in suggestion and "+12.00" in suggestion and "5 manche(s)" in suggestion
+    simulation = dict(**mine, recipient=8, offered="LFL0TOP", requested="LFL1TOP")
+    result = advisor.simulate(**simulation)
+    assert "-12.00" in result and "+12.00" in result and "aucune offre" in result
+    assert not trades.list_trades(**mine)
+    assert get_lineup(**mine).entries == original
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE fantasy.league SET scoring_mode='normalized'"))
+    assert "+6.00" in advisor.assistant(**mine)
+    with engine.begin() as conn:
+        conn.execute(text("""
+            UPDATE fantasy.match_schedule SET team1_label='LEC0',team2_label='LEC1'
+            WHERE external_id='last'
+        """))
+        conn.execute(text("""
+            INSERT INTO fantasy.team_game_stats (game_id, team_id, won, barons)
+            SELECT g.id,t.id,true,2 FROM fantasy.game g CROSS JOIN fantasy.pro_team t
+            WHERE t.name='LEC0'
+        """))
+    assert "+6.00" in advisor.simulate(**mine, recipient=8, offered="LEC0", requested="LEC1")
+    for changes in (dict(recipient=7), dict(recipient=9), dict(requested="LEC1"), dict(guild_id=2)):
+        with pytest.raises(service.FantasyServiceError):
+            advisor.simulate(**{**simulation, **changes})
+    management.manage(**mine, action="prive")
+    for view in ("direct", "assistant", "forme", "draft", "rivalites", "palmares"):
+        with pytest.raises(service.FantasyServiceError, match="participes"):
+            insights.report(**keys, discord_user_id=99, view=view)
+        with pytest.raises(service.FantasyServiceError, match="introuvable"):
+            insights.report(**dict(mine, guild_id=2), view=view)
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE fantasy.schedule_coverage SET refreshed_at=now()-interval '3 hours'"))
+    with pytest.raises(service.FantasyServiceError, match="Calendrier"):
+        advisor.assistant(**mine)
 
 
 def test_trade_permissions_and_lifecycle(engine, drafted):
@@ -581,6 +645,9 @@ def test_freeze_correction_archive_and_new_season(engine, drafted):
     assert board.rounds[0][0].closed and board.table[0][0] == 7 and board.table[0][1][0] == 3
     for view in ("duels", "records", "simulation", "manches", "equipe"):
         assert insights.report(**mine, view=view)
+    assert "1 / 0 / 0" in insights.report(**mine, view="rivalites")
+    assert "6.00 pts" in insights.report(**mine, view="forme")
+    assert "/10" in insights.report(**mine, view="draft")
     (recap,) = events.take_notices()
     assert "MVP" in recap.body and "Confrontations" in recap.body
     events.delivered(recap, 987)
@@ -593,6 +660,7 @@ def test_freeze_correction_archive_and_new_season(engine, drafted):
     correct(**change)
     events.review_league(**keys)
     assert not standings(**mine).rounds[0][0].closed
+    assert "Aucun duel" in insights.report(**mine, view="rivalites")
     finalize(**mine, action="valider", number=1)
     assert all(row[0] == 1 for _, row in standings(**mine).table)
     (revision,) = events.take_notices()
@@ -600,7 +668,15 @@ def test_freeze_correction_archive_and_new_season(engine, drafted):
     assert events.recap_details(revision)[2] == 987
     assert "kills" in journal.history(**mine, kind="corrections")
     assert "🏆" in finalize(**mine, action="terminer")
+    assert "0 / 1 / 0" in insights.report(**mine, view="rivalites")
+    with engine.connect() as conn:
+        weekly = conn.scalar(text("SELECT summary->'weekly' FROM fantasy.season_archive"))
+        assert len(weekly) == 1
+        assert set(dict(next(iter(weekly.values())))) == {7, 8}
     management.manage(**mine, action="split", name="Printemps 2027")
+    management.manage(**mine, action="remplacer", target=8, replacement=10)
+    assert "<@8>" in insights.report(**mine, view="rivalites")
+    assert "<@8>" in insights.report(**mine, view="palmares")
     assert "Saison 2027" in insights.archive(**keys)
     assert "Coach" in insights.archive(**keys)
     assert service.get_league(**keys).season_name == "Printemps 2027"

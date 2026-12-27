@@ -95,6 +95,14 @@ def archive(*, league_id, guild_id, page=1, viewer=None):
 
 
 def report(*, view, number=None, page=1, **keys):
+    if view == "assistant":
+        from .advisor import assistant
+
+        return assistant(**keys)
+    if view in {"direct", "forme", "draft", "rivalites", "palmares"}:
+        from . import analysis
+
+        return analysis.report(**keys, view=view, number=number, page=page)
     if view == "archives":
         return archive(
             league_id=keys["league_id"], guild_id=keys["guild_id"], viewer=keys["discord_user_id"], page=page
