@@ -12,12 +12,12 @@ def record(conn, season, actor, kind, body):
     ).scalar_one()
 
 
-def inbox(conn, season, key, body, user=None):
-    # Le canal nul de la boîte ne peut jamais être livré par le service Discord.
+def inbox(conn, season, key, body, user=None, *, expires=None):
+    # Seules les offres encore valides ont aussi un MP à envoyer.
     conn.execute(
         text("""INSERT INTO fantasy.notice (season_id,event_key,channel_id,body,private_user,expires_at)
-        VALUES (:s,:key,0,:body,:user,now()) ON CONFLICT DO NOTHING"""),
-        dict(s=season, key=key, body=body, user=user),
+        VALUES (:s,:key,0,:body,:user,coalesce(:expires,now())) ON CONFLICT DO NOTHING"""),
+        dict(s=season, key=key, body=body, user=user, expires=expires),
     )
 
 

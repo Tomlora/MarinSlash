@@ -56,9 +56,23 @@ serveur apparaissent dans `/tftlist`.
 
 Le bot synchronise les comptes toutes les cinq minutes. Il mémorise la dernière partie
 des nouveaux comptes sans la publier et conserve l’historique des comptes TFT reconnus.
-Après une interruption, il récupère jusqu’à 20 parties récentes et publie un seul
-récapitulatif de la dernière. La variation de LP couvre la période depuis le relevé
-précédent. Si Discord est indisponible, le bot conserve ce récapitulatif pour le renvoyer.
+Après une interruption, le bot parcourt l’historique accessible chez Riot par pages de
+20 parties, jusqu’à retrouver la dernière partie traitée ou atteindre la fin de l’historique.
+Il traite les parties dans l’ordre et publie un seul récapitulatif par compte et par jeu.
+La variation de LP couvre la période depuis le relevé précédent. Pour les anciennes
+parties LoL rattrapées, le rang est indiqué comme inconnu. Les filtres habituels des
+statistiques restent en vigueur. Les commandes manuelles gardent leurs propres limites.
+
+Si Discord est indisponible, le bot conserve le récapitulatif et réessaie en priorité,
+même après redémarrage. Le suivi LoL utilise les tables PostgreSQL `marin_sync` et
+`marin_lol_outbox` créées automatiquement. Chaque partie terminée est marquée dans le lot.
+Le curseur du compte avance après confirmation de Discord ou si la partie ne donne lieu
+à aucune publication. Les tentatives réutilisent un identifiant de message stable.
+Si Discord a accepté un message sans renvoyer sa confirmation, un doublon reste possible
+au-delà de sa fenêtre de déduplication.
+
+Les administrateurs peuvent consulter [le diagnostic et les alertes](diagnostic.md)
+avec `/diagnostic`. Le résultat est privé. Les alertes automatiques sont désactivées par défaut.
 
 - Si le module TFT est désactivé, la liste reste commune et la synchronisation TFT
   est suspendue. Un administrateur peut la réactiver avec

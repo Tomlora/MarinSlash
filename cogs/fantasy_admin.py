@@ -16,6 +16,7 @@ from fonctions.fantasy.automation import LABELS, refresh
 from fonctions.fantasy import events
 from fonctions.fantasy.display import stamp
 from fonctions.fantasy.database import get_engine, schema_issues
+from fonctions.reliability import Incident, delivery
 
 LOGGER = logging.getLogger(__name__)
 
@@ -70,8 +71,13 @@ class FantasyAdmin(Extension):
 
     async def publish(self, notice, destination, targets):
         mentions = interactions.AllowedMentions(users=targets[-1:])
+
+        async def send(**kwargs):
+            identity = delivery("fantasy", notice.season_id, notice.event_key, notice.created_at.timestamp())
+            return await destination.send(**kwargs, **identity)
+
         if not notice.event_key.startswith(("recap:", "revision:")):
-            return await destination.send(notice.body, allowed_mentions=mentions)
+            return await send(content=notice.body, allowed_mentions=mentions)
         image = None
         old = None
         try:
@@ -97,11 +103,49 @@ class FantasyAdmin(Extension):
             except (interactions.errors.NotFound, interactions.errors.Forbidden):
                 pass
         try:
-            return await destination.send(**payload())
+            return await send(**payload())
         except interactions.errors.Forbidden:
             if not image:
                 raise
-            return await destination.send(notice.body, allowed_mentions=mentions)
+            return await send(content=notice.body, allowed_mentions=mentions)
+
+    async def dispatch_notice(self, notice):
+        if notice.private_user:
+            destination = await self.bot.fetch_user(notice.private_user)
+        else:
+            destination = await self.bot.fetch_channel(notice.channel_id)
+            if getattr(getattr(destination, "guild", None), "id", None) != notice.guild_id:
+                raise Incident("unavailable")
+        if not destination:
+            raise Incident("unavailable")
+        if not await asyncio.to_thread(events.still_pending, notice):
+            return None
+        targets = re.findall(r"<@(\d+)>", notice.body) if notice.event_key.startswith("pick:") else []
+        sent = await self.publish(notice, destination, targets)
+        if not sent or not sent.id:
+            raise Incident("unconfirmed")
+        return int(sent.id)
+
+    async def deliver_notice(self, notice):
+        try:
+            # La résolution et l'envoi doivent tenir dans le bail de deux minutes.
+            message_id = await asyncio.wait_for(self.dispatch_notice(notice), timeout=90)
+        except interactions.errors.Forbidden:
+            reason = "forbidden"
+        except interactions.errors.NotFound:
+            reason = "unavailable"
+        except Incident as exc:
+            reason = str(exc)
+        except Exception as exc:
+            reason = type(exc).__name__
+        else:
+            if message_id:
+                await asyncio.to_thread(events.delivered, notice, message_id)
+            return
+        LOGGER.warning(
+            "Annonce Fantasy %s · tentative %s · %s", notice.event_key, notice.attempt_count, reason
+        )
+        await asyncio.to_thread(events.failed, notice, reason)
 
     @Task.create(IntervalTrigger(seconds=10))
     async def tick(self):
@@ -110,28 +154,22 @@ class FantasyAdmin(Extension):
         async with self.clock_lock:
             try:
                 await asyncio.to_thread(events.advance_turns)
-                notices = await asyncio.to_thread(events.take_notices)
             except Exception:
                 LOGGER.exception("Horloge Fantasy")
+            await self.process_notices()
+
+    async def process_notices(self):
+        # Réserver au dernier moment, pour que les messages suivants ne
+        # perdent pas leur bail pendant un envoi lent.
+        for _ in range(12):
+            try:
+                notices = await asyncio.to_thread(events.take_notices, limit=1)
+                if not notices:
+                    return
+                await self.deliver_notice(notices[0])
+            except Exception:
+                LOGGER.exception("File des notifications Fantasy indisponible")
                 return
-            for notice in notices:
-                try:
-                    if notice.private_user:
-                        destination = await self.bot.fetch_user(notice.private_user)
-                    else:
-                        destination = await self.bot.fetch_channel(notice.channel_id)
-                        if not destination or int(destination.guild.id) != notice.guild_id:
-                            continue
-                    targets = (
-                        re.findall(r"<@(\d+)>", notice.body) if notice.event_key.startswith("pick:") else []
-                    )
-                    sent = await self.publish(notice, destination, targets)
-                    await asyncio.to_thread(events.delivered, notice, int(sent.id))
-                except interactions.errors.Forbidden:
-                    LOGGER.info("Destination Fantasy inaccessible pour %s", notice.event_key)
-                    await asyncio.to_thread(events.delivered, notice)
-                except Exception:
-                    LOGGER.exception("Annonce Fantasy %s", notice.event_key)
 
     @Task.create(IntervalTrigger(minutes=15))
     async def refresh_fantasy(self):

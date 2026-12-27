@@ -208,6 +208,7 @@ async def get_list_matchs_with_puuid(session: aiohttp.ClientSession, puuid, para
 
 async def get_match_detail(session: aiohttp.ClientSession, match_id, params):
     """Récupère les détails d'un match."""
+    from fonctions.reliability import Incident
     attemps = 0
 
     while attemps < 5:
@@ -221,7 +222,9 @@ async def get_match_detail(session: aiohttp.ClientSession, match_id, params):
                     print(session_match_detail.reason)
                 match_detail_stats = await session_match_detail.json()
                 break
-        except:
+        except Incident:
+            raise
+        except Exception:
             attemps += 1
             await asyncio.sleep(5)
             if attemps >= 5:

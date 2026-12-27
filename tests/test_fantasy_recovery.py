@@ -4,12 +4,15 @@ import asyncio
 import json
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import interactions
 import pytest
 from sqlalchemy import text
 
-from fonctions.fantasy import automation, calendar, events, service
+from cogs.fantasy_admin import FantasyAdmin
+from fonctions.fantasy import automation, calendar, events, service, trades
 from fonctions.fantasy.models import Competition
 from fonctions.fantasy.providers import season as provider
 from fonctions.fantasy.providers.base import ProviderMatch
@@ -20,6 +23,129 @@ import test_fantasy_postgres as fixtures
 engine = fixtures.engine
 drafted = fixtures.drafted
 postgres = pytest.mark.skipif(not fixtures.URL, reason="PostgreSQL fantasy_test non configuré")
+
+
+def _worker(destination):
+    worker = object.__new__(FantasyAdmin)
+    bot = SimpleNamespace(
+        fetch_channel=AsyncMock(return_value=destination), fetch_user=AsyncMock(return_value=destination)
+    )
+    FantasyAdmin.__init__(worker, bot)
+    return worker
+
+
+def _enqueue(engine, user=None):
+    service.create_league(guild_id=1, owner_discord_id=7, name="Test")
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE fantasy.league SET channel_id=123"))
+        conn.execute(text("""
+            INSERT INTO fantasy.notice (season_id,event_key,channel_id,private_user,body,expires_at)
+            SELECT id,'alert:test',123,:user,'Rappel',now()+interval '1 day' FROM fantasy.season
+        """), dict(user=user))
+
+
+def _notice(engine):
+    with engine.connect() as conn:
+        return conn.execute(text("SELECT * FROM fantasy.notice WHERE event_key='alert:test'")).one()
+
+
+def _due(engine):
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE fantasy.notice SET next_attempt=now()"))
+
+
+@postgres
+@pytest.mark.parametrize("user", [None, 7])
+def test_discord_refusal_then_restart_and_recovery(engine, user):
+    _enqueue(engine, user)
+    refused = interactions.errors.Forbidden(SimpleNamespace(status=403, reason="contenu privé"))
+    dest = SimpleNamespace(
+        guild=SimpleNamespace(id=1),
+        send=AsyncMock(side_effect=[refused, TimeoutError("contenu privé"), SimpleNamespace(id=456)]),
+    )
+    for i, error in enumerate(("forbidden", "TimeoutError"), start=1):
+        worker = _worker(dest)
+        asyncio.run(worker.process_notices())
+        (worker.bot.fetch_user if user else worker.bot.fetch_channel).assert_awaited_once_with(user or 123)
+        row = _notice(engine)
+        assert row.attempt_count == i and row.last_error == error
+        assert row.delivered_at is None and row.message_id is None
+        assert row.next_attempt - row.failed_at == timedelta(minutes=2 ** i)
+        assert not events.take_notices()
+        _due(engine)
+    asyncio.run(_worker(dest).process_notices())
+    row = _notice(engine)
+    assert row.attempt_count == 3 and row.message_id == 456 and row.delivered_at
+    assert row.last_error is None and row.failed_at is None and not events.take_notices()
+    assert len({call.kwargs["nonce"] for call in dest.send.await_args_list}) == 1
+    assert all(call.kwargs["enforce_nonce"] for call in dest.send.await_args_list)
+
+
+@postgres
+def test_notice_lease_and_expiration(engine):
+    _enqueue(engine)
+    (first,) = events.take_notices()
+    assert not events.take_notices()
+    _due(engine)  # arrêt avant confirmation puis reprise du bail
+    (second,) = events.take_notices()
+    assert not events.still_pending(first) and events.still_pending(second)
+    events.delivered(first, 111)
+    events.failed(first, "forbidden")
+    row = _notice(engine)
+    assert row.delivered_at is None and row.last_error is None and row.next_attempt == second.next_attempt
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE fantasy.notice SET expires_at=now()+interval '1 minute'"))
+    events.failed(second, "forbidden")
+    row = _notice(engine)
+    assert row.next_attempt == row.expires_at and row.delivered_at is None
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE fantasy.notice SET expires_at=now(),next_attempt=now()"))
+    assert not events.take_notices()
+    assert _notice(engine).last_error == "forbidden"
+
+
+@postgres
+def test_notice_wrong_guild_and_destination_removed(engine):
+    _enqueue(engine)
+    dest = SimpleNamespace(guild=SimpleNamespace(id=2), send=AsyncMock())
+    asyncio.run(_worker(dest).process_notices())
+    assert _notice(engine).last_error == "unavailable"
+    _due(engine)
+    (notice,) = events.take_notices()
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE fantasy.league SET channel_id=NULL"))
+    dest.guild.id = 1
+    asyncio.run(_worker(dest).deliver_notice(notice))
+    dest.send.assert_not_awaited()
+    assert _notice(engine).delivered_at is None
+
+
+@postgres
+def test_private_offer_sent_once_during_open_window_only(engine, drafted):
+    keys, *_ = drafted
+    args = dict(**keys, discord_user_id=7, recipient=8, offered="LEC0TOP", requested="LEC1TOP")
+    first = trades.propose(**args)
+    dest = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=123)))
+    worker = _worker(dest)
+    asyncio.run(worker.process_notices())
+    worker.bot.fetch_user.assert_awaited_once_with(8)
+    worker.bot.fetch_channel.assert_not_awaited()
+    dest.send.assert_awaited_once()
+    assert f"offre:{first.id}" in dest.send.await_args.kwargs["content"]
+    assert not events.take_notices()
+    trades.resolve(**keys, discord_user_id=8, trade_id=first.id, action="declined")
+    offer = trades.propose(**args)
+    (notice,) = events.take_notices()
+    assert notice.private_user == 8 and notice.expires_at == offer.deadline
+    assert notice.event_key == f"offer:{offer.id}" and "/fantasy echange accepter" in notice.body
+    trades.resolve(**keys, discord_user_id=7, trade_id=offer.id, action="cancelled")
+    assert not events.still_pending(notice)
+    _due(engine)
+    assert not events.take_notices()
+    trades.propose(**args)
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE fantasy.play_week SET locks_at=now()"))
+    assert not events.take_notices()
 
 
 @postgres

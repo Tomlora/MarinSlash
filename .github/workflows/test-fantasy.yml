@@ -9,6 +9,7 @@ on:
       - "cogs/tft*.py"
       - "cogs/lol_pronostic.py"
       - "fonctions/community.py"
+      - "fonctions/reliability.py"
       - "fonctions/lol_lp.py"
       - "fonctions/lol_season.py"
       - "fonctions/rivalry.py"

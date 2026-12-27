@@ -738,20 +738,8 @@ class FantasyLoL(Extension):
             )
         except Exception as exc:
             return await self._error(ctx, exc)
-        details = (
-            f"**Fantasy nº {league_id} · Offre nº {offer.id}**\n"
-            f"<@{ctx.author_id}> donne **{offer.offered}** ↔ <@{manager.id}> donne **{offer.requested}**\n"
-            f"Expire <t:{int(offer.deadline.timestamp())}:R>."
-        )
-        try:
-            await manager.send(
-                f"{details}\nSur le serveur d’origine, utilise `/fantasy echange accepter "
-                f"league_id:{league_id} offre:{offer.id}` ou `/fantasy echange refuser`.",
-                allowed_mentions=interactions.AllowedMentions.none(),
-            )
-            notice = "Le manager a été prévenu en privé."
-        except interactions.errors.HTTPException:
-            notice = "Message privé impossible. L’offre reste accessible dans `/fantasy echange liste`."
+        details = offer.details(league_id, ctx.author_id, manager.id)
+        notice = "Message privé en attente d’envoi. L’offre est accessible dans `/fantasy echange liste`."
         await ctx.send(f"✅ {details}\n{notice}", ephemeral=True)
 
     @trade_simulate.autocomplete("donne")

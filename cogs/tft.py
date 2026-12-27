@@ -11,7 +11,7 @@ import interactions
 import pandas as pd
 from interactions import SlashCommandOption, Extension, SlashContext, slash_command, listen, Task, IntervalTrigger
 
-from fonctions import tft_accounts, tft_cards, tft_stats
+from fonctions import reliability, tft_accounts, tft_cards, tft_stats
 from fonctions.channels_discord import chan_discord
 from fonctions.gestion_bdd import engine, lire_bdd_perso
 from fonctions.lol_lp import rank_change
@@ -26,17 +26,21 @@ api_key_tft = os.environ.get('API_tft')
 my_region = 'euw1'
 region = "europe"
 MODE_LABELS = {"ALL": "Tous modes", "RANKED": "Classé", "NORMAL": "Hors classé"}
+PAGE_SIZE = 20
 
 
 async def riot_get(session, path, *, host=region, key=api_key_tft):
     url = f"https://{host}.api.riotgames.com/{path}"
+    service = "tft" if key == api_key_tft else "lol"
     for attempt in range(2):
+        await reliability.limit(service)
         async with session.get(url, headers={"X-Riot-Token": key}) as response:
+            reliability.quotas(service, response.headers)
+            if response.status == 429:
+                reliability.cooldown(service, response.headers)
             if response.status != 429 or attempt:
                 response.raise_for_status()
                 return await response.json()
-            delay = int(response.headers.get("Retry-After", 1))
-        await asyncio.sleep(delay)
 
 
 async def resolve_tft_puuid(session, player):
@@ -62,8 +66,8 @@ async def get_stats_ranked(session, puuid):
     return next((entry for entry in stats if entry["queueType"] == "RANKED_TFT"), {})
 
 
-async def get_matchs_by_puuid(session, puuid, count=20):
-    matches = await riot_get(session, f"tft/match/v1/matches/by-puuid/{puuid}/ids?start=0&count={count}")
+async def get_matchs_by_puuid(session, puuid, count=PAGE_SIZE, *, start=0):
+    matches = await riot_get(session, f"tft/match/v1/matches/by-puuid/{puuid}/ids?start={start}&count={count}")
     if not isinstance(matches, list) or not all(isinstance(mid, str) and mid for mid in matches):
         raise aiohttp.ClientPayloadError("Historique TFT invalide.")
     return matches
@@ -168,7 +172,7 @@ async def opponent_names(game, player, session):
     return names
 
 
-async def recap_payload(player, session, game, profile, *, batch_size=0):
+async def recap_payload(player, session, game, profile, *, placements=()):
     """Le profil Riot est actuel. Une consultation manuelle n’a pas de delta historique."""
     stats = game.stats
     placement = stats["top"]
@@ -183,7 +187,7 @@ async def recap_payload(player, session, game, profile, *, batch_size=0):
         wr = round(wins / max(wins + losses, 1) * 100, 1)
         tier, rank, lp = profile["tier"], profile["rank"], profile["leaguePoints"]
         label = f"{emote_rank_discord.get(tier, tier)} {rank} | {lp}LP"
-        if batch_size:
+        if placements:
             change = rank_change(f"{player.tier} {player.rank}", player.LP,
                                  f"{tier} {rank}", lp, dict_rankid)
             label += f" ({change.daily_label()[0]})"
@@ -192,9 +196,11 @@ async def recap_payload(player, session, game, profile, *, batch_size=0):
         embed.add_field(name=label, value=f"Victoires Riot · **{wr} %**", inline=True)
     else:
         embed.add_field(name="Non classé", value="En placement", inline=False)
-    if batch_size > 1:
+    if len(placements) > 1:
         embed.description = (
-            f"{batch_size} parties récupérées · dernière partie affichée. "
+            f"{len(placements)} parties récupérées · dernière partie affichée.\n"
+            f"Top 1 · **{placements.count(1)}** · Top 4 · **{sum(p <= 4 for p in placements)}** · "
+            f"Placement moyen · **{sum(placements) / len(placements):.2f}**\n"
             "La variation de LP couvre la période depuis le dernier relevé."
         )
 
@@ -219,7 +225,51 @@ async def recap_payload(player, session, game, profile, *, batch_size=0):
     return embed, card
 
 
-async def send_card(destination, embed, renderer, **data):
+async def catch_up(player, session, run):
+    async def fetch(start, count):
+        if not start:
+            return await get_matchs_by_puuid(session, player.tft_puuid, count=count)
+        if run is not None:
+            await run.progress(backlog=start, pending=False)
+        return await get_matchs_by_puuid(session, player.tft_puuid, count=count, start=start)
+
+    matches = await reliability.missed_matches(fetch, player.last_match, size=PAGE_SIZE)
+    if not matches:
+        return
+
+    # Seul le dernier match nécessite les participants pour la carte Discord.
+    # En cas d'interruption, les lots terminés sont réutilisés sans recontacter Riot.
+    placements = await asyncio.to_thread(tft_accounts.saved_placements, engine, player, matches)
+    for offset in range(0, len(matches), PAGE_SIZE):
+        batch = matches[offset:offset + PAGE_SIZE]
+        if run is not None:
+            await run.progress(backlog=len(matches) - offset, pending=False)
+        games = []
+        for mid in batch:
+            if mid in placements and mid != matches[-1]:
+                continue
+            game = await load_game(player, session, match_id=mid)
+            placements[mid] = game.stats["top"]
+            games.append(game)
+        if batch[-1] != matches[-1] and games:
+            if not await asyncio.to_thread(tft_accounts.prepare_recap, engine, player, games):
+                return
+
+    latest = games[-1]
+    profile = await get_stats_ranked(session, player.tft_puuid)
+    embed, card = await recap_payload(player, session, latest, profile,
+                                      placements=list(placements.values()))
+    pending = dict(
+        match_id=latest.match_id, embed=embed.to_dict(), card=card,
+        rank=dict(tier=profile.get("tier", "Non-classe"), rank=profile.get("rank", "0"),
+                  lp=profile.get("leaguePoints", 0)),
+    )
+    if await asyncio.to_thread(tft_accounts.prepare_recap, engine, player, games, pending):
+        return pending
+
+
+async def send_card(destination, embed, renderer, *, delivery=None, **data):
+    delivery = delivery or {}
     if data:
         try:
             png = await asyncio.to_thread(renderer, **data)
@@ -228,7 +278,7 @@ async def send_card(destination, embed, renderer, **data):
         else:
             try:
                 return await destination.send(
-                    embeds=embed, file=interactions.File(BytesIO(png), file_name="tft.png"))
+                    embeds=embed, file=interactions.File(BytesIO(png), file_name="tft.png"), **delivery)
             except interactions.errors.Forbidden:
                 # Si seules les pièces jointes sont interdites, conserver le récap texte.
                 pass
@@ -237,7 +287,7 @@ async def send_card(destination, embed, renderer, **data):
             if gear:
                 details = "\n".join(f"**{unit}** · {items}" for unit, items in gear)
                 embed.add_field(name="Objets équipés", value=details[:1024], inline=False)
-    return await destination.send(embeds=embed)
+    return await destination.send(embeds=embed, **delivery)
 
 
 def stats_options(*, individual=False, minimum=False):
@@ -352,9 +402,15 @@ class tft(Extension):
             return await ctx.send("Riot est indisponible. Réessaie dans quelques minutes.")
         await send_card(ctx, embed, tft_cards.recap, **card)
 
-    async def update_player(self, player, session):
+    async def update_player(self, player, session, *, run=None):
         tft_puuid = player.tft_puuid
-        if not tft_puuid or player.needs_initial_sync:
+        pending = player.pending_recap
+        if pending:
+            if not await asyncio.to_thread(tft_accounts.still_pending, engine, player):
+                return
+        elif not api_key_tft or (not tft_puuid and not api_key_lol):
+            raise reliability.Incident("key")
+        elif not tft_puuid or player.needs_initial_sync:
             if not tft_puuid:
                 tft_puuid = await resolve_tft_puuid(session, player)
                 # Sauvegarder l'identité avant tout appel à l'historique ou au classement.
@@ -371,48 +427,45 @@ class tft(Extension):
                                     tft_puuid, latest, profile)
             return
 
-        pending = player.pending_recap
-        if not pending:
-            matches = await get_matchs_by_puuid(session, player.tft_puuid, count=20)
-            # Riot renvoie les parties de la plus récente à la plus ancienne.
-            if player.last_match in matches:
-                matches = matches[:matches.index(player.last_match)]
-            if not matches:
+        else:
+            pending = await catch_up(player, session, run)
+            if not pending:
                 return
 
-        channels = await asyncio.to_thread(chan_discord, player.server_id)
-        if not channels.tft:
-            return
-        if not pending:
-            games = [await load_game(player, session, match_id=mid) for mid in reversed(matches)]
-            profile = await get_stats_ranked(session, player.tft_puuid)
-            embed, card = await recap_payload(player, session, games[-1], profile, batch_size=len(games))
-            pending = dict(
-                match_id=games[-1].match_id, embed=embed.to_dict(), card=card,
-                rank=dict(tier=profile.get("tier", "Non-classe"), rank=profile.get("rank", "0"),
-                          lp=profile.get("leaguePoints", 0)),
-            )
-            if not await asyncio.to_thread(tft_accounts.prepare_recap, engine, player, games, pending):
-                return
+        if run is not None:
+            await run.progress(backlog=0, pending=True)
+        try:
+            channels = await asyncio.to_thread(chan_discord, player.server_id)
+        except KeyError as exc:
+            raise reliability.Incident("permission") from exc
+        if not channels or not channels.tft:
+            raise reliability.Incident("permission")
 
         # Rejouer le même récap après une panne Discord, même après redémarrage du bot.
         channel = await self.bot.fetch_channel(channels.tft)
-        await send_card(channel, interactions.Embed.from_dict(pending["embed"]), tft_cards.recap,
-                        **pending.get("card", {}))
+        if not channel or not channel.guild or int(channel.guild.id) != int(player.server_id):
+            raise reliability.Incident("permission")
+        delivery = reliability.delivery("tft", player.server_id, player.tracker_id, pending["match_id"])
+        sent = await send_card(channel, interactions.Embed.from_dict(pending["embed"]), tft_cards.recap,
+                               delivery=delivery, **pending.get("card", {}))
+        if not sent or not sent.id:
+            raise reliability.Incident("discord")
         await asyncio.to_thread(tft_accounts.confirm_recap, engine, player, pending)
 
     @Task.create(IntervalTrigger(minutes=5))
     async def updatetft(self):
-        if self._update_lock.locked() or not api_key_tft:
+        if self._update_lock.locked():
             return
         timeout = aiohttp.ClientTimeout(total=20)
         async with self._update_lock, aiohttp.ClientSession(timeout=timeout) as session:
             players = await asyncio.to_thread(tft_accounts.accounts, engine)
-            for player in players:
+            for player in sorted(players, key=lambda p: p.pending_recap is None):
                 if not player.tft_enabled:
                     continue
                 try:
-                    await self.update_player(player, session)
+                    async with reliability.tracking(engine, player.server_id, "tft", player.tracker_id) as run:
+                        if run is not None:
+                            await self.update_player(player, session, run=run)
                 except Exception:
                     logger.exception("Échec du suivi TFT du compte %s", player.tracker_id)
 

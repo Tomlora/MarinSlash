@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 from PIL import Image
@@ -15,7 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 
-from fonctions import tft_accounts, tft_cards, tft_stats
+from fonctions import reliability, tft_accounts, tft_cards, tft_stats
 
 
 def test_same_name_requires_tag():
@@ -55,7 +55,9 @@ def cog(monkeypatch):
     db = load("fonctions.gestion_bdd")
     module = load("cogs.tft")
     module.requete_perso_bdd = db.requete_perso_bdd
+    reliability.ensure_schema(db.engine)
     db.requete_perso_bdd("""
+        CREATE TEMP TABLE marin_sync (LIKE public.marin_sync INCLUDING ALL);
         CREATE TEMP TABLE tracker (
             id_compte BIGINT PRIMARY KEY, server_id BIGINT, puuid TEXT, riot_id TEXT,
             riot_tagline TEXT, activation BOOLEAN DEFAULT true, banned BOOLEAN DEFAULT false,
@@ -119,6 +121,7 @@ def test_preserve_tft_history_and_guild_scope(cog):
 def test_first_sync_then_new_game(cog, history):
     player, = tft_accounts.accounts(cog.engine, 2)
     bot = SimpleNamespace(fetch_channel=AsyncMock())
+    bot.fetch_channel.return_value.guild.id = player.server_id
     obj = object.__new__(cog.tft)
     cog.tft.__init__(obj, bot)
     cog.riot_get = AsyncMock(side_effect=[
@@ -167,6 +170,21 @@ def test_one_failed_account_does_not_block_the_next(cog):
     players = tft_accounts.accounts(cog.engine)
     assert [p.tft_puuid for p in players].count("second") == 1
     assert [p.tft_puuid for p in players].count(None) == 1
+
+
+@pytest.mark.parametrize("service", ["tft", "lol"])
+def test_riot_retry_uses_the_quota_of_the_requested_service(cog, monkeypatch, service):
+    session = MagicMock()
+    limited = MagicMock(status=429, headers={"Retry-After": "12"})
+    ok = MagicMock(status=200, headers={"X-App-Rate-Limit": "100:120"}, json=AsyncMock(return_value=[]))
+    session.get.side_effect = [MagicMock(__aenter__=AsyncMock(return_value=r)) for r in (limited, ok)]
+    monkeypatch.setattr(reliability, "limit", AsyncMock())
+    monkeypatch.setattr(reliability, "quotas", MagicMock())
+    monkeypatch.setattr(reliability, "cooldown", MagicMock())
+    assert asyncio.run(cog.riot_get(session, "test", key=f"key-{service}")) == []
+    assert reliability.limit.await_args_list == [call(service), call(service)]
+    assert reliability.quotas.call_args_list == [call(service, limited.headers), call(service, ok.headers)]
+    reliability.cooldown.assert_called_once_with(service, limited.headers)
 
 
 def match_data(mid="EUW1_9", puuid="tft-10"):
@@ -273,23 +291,29 @@ def linked(cog):
 def test_retry_preserves_lp_and_imports_missed_games_once(cog, linked):
     bot = SimpleNamespace(fetch_channel=AsyncMock())
     send = bot.fetch_channel.return_value.send
-    send.side_effect = [RuntimeError("Discord"), None]
+    send.side_effect = [RuntimeError("Discord"), SimpleNamespace(id=12)]
     cog.get_matchs_by_puuid.return_value = ["EUW1_9", "EUW1_8", "EUW1_1", "EUW1_0"]
     cog.riot_get = AsyncMock(side_effect=[match_data("EUW1_8"), match_data(), ranked()])
     with pytest.raises(RuntimeError, match="Discord"):
         asyncio.run(tracker(cog, bot).update_player(linked, None))
     first = send.await_args.kwargs["embeds"]
+    first_nonce = send.await_args.kwargs["nonce"]
+    assert send.await_args.kwargs["enforce_nonce"]
     assert "+20" in first.fields[1].name and "2 parties" in first.description
     waiting, = tft_accounts.accounts(cog.engine, 1)
     assert (waiting.last_match, waiting.LP, waiting.pending_recap["match_id"]) == ("EUW1_1", 56, "EUW1_9")
 
     # Simuler un redémarrage entre l'échec Discord et la reprise.
     restarted = tracker(cog, bot)
+    cog.api_key_tft = None
     asyncio.run(restarted.update_player(waiting, None))
+    assert send.await_args.kwargs["nonce"] == first_nonce
     assert send.await_args.kwargs["embeds"].to_dict() == first.to_dict()
     assert cog.riot_get.await_count == 3 and cog.get_matchs_by_puuid.await_count == 1
     done, = tft_accounts.accounts(cog.engine, 1)
     assert (done.last_match, done.LP, done.pending_recap) == ("EUW1_9", 76, None)
+    asyncio.run(restarted.update_player(waiting, None))  # Lecture concurrente antérieure à la livraison.
+    cog.api_key_tft = "key-tft"
     asyncio.run(restarted.update_player(done, None))
     assert send.await_count == 2
     with cog.engine.connect() as conn:
@@ -297,6 +321,91 @@ def test_retry_preserves_lp_and_imports_missed_games_once(cog, linked):
             "EUW1_1", "EUW1_8", "EUW1_9"]
         for table in ("trackertft_traits", "trackertft_mobs"):
             assert conn.scalars(text(f"SELECT id FROM {table} ORDER BY id")).all() == ["EUW1_8", "EUW1_9"]
+
+
+def test_missing_acknowledgment_keeps_tft_cursor(cog, linked):
+    bot = SimpleNamespace(fetch_channel=AsyncMock())
+    bot.fetch_channel.return_value.guild.id = linked.server_id
+    bot.fetch_channel.return_value.send.return_value = None
+    cog.riot_get = AsyncMock(side_effect=[match_data(), ranked()])
+    with pytest.raises(reliability.Incident, match="discord"):
+        asyncio.run(tracker(cog, bot).update_player(linked, None))
+    waiting, = tft_accounts.accounts(cog.engine, 1)
+    assert waiting.pending_recap and waiting.last_match == linked.last_match
+
+
+def test_paginated_recovery_resumes_after_complete_batch_and_sends_one_summary(cog):
+    tft_accounts.link_account(cog.engine, 10, "tft-10", lol_puuid="lol-10")
+    player, = tft_accounts.accounts(cog.engine, 1)
+    bot = SimpleNamespace(fetch_channel=AsyncMock())
+    cog.get_data_trait = AsyncMock(return_value=[])
+    matches = [f"EUW1_{i}" for i in range(2, 24)]
+    games = [match_data(mid) for mid in matches]
+    for game in games[1::2]:
+        game["info"]["participants"][0]["placement"] = 8
+    # Une partie se répète entre les pages, les parties avant le curseur restent ignorées.
+    pages = [matches[::-1][:20], ["EUW1_4", "EUW1_3", "EUW1_2", "EUW1_1", "EUW1_0"]]
+    cog.riot_get = AsyncMock(side_effect=[
+        *pages, *games[:20], TimeoutError(), *pages, *games[20:], ranked(),
+    ])
+    with pytest.raises(TimeoutError):
+        asyncio.run(tracker(cog, bot).update_player(player, None))
+    assert tft_accounts.accounts(cog.engine, 1)[0] == player
+    bot.fetch_channel.assert_not_awaited()
+    with cog.engine.connect() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM trackertft_stats")) == 21
+
+    asyncio.run(tracker(cog, bot).update_player(player, None))
+    paths = [call.args[1] for call in cog.riot_get.await_args_list]
+    assert paths[0].endswith("start=0&count=20") and paths[1].endswith("start=20&count=20")
+    assert [path.split("/")[-1] for path in paths[2:22]] == matches[:20]
+    assert [path.split("/")[-1] for path in paths[-3:-1]] == matches[20:]
+    sender = bot.fetch_channel.return_value.send
+    sender.assert_awaited_once()
+    embed = sender.await_args.kwargs["embeds"]
+    assert "22 parties" in embed.description and "Placement moyen · **4.50**" in embed.description
+    assert "Top 1 · **11**" in embed.description and "Top 4 · **11**" in embed.description
+    assert embed.footer.text.endswith("EUW1_23")
+    done, = tft_accounts.accounts(cog.engine, 1)
+    assert (done.last_match, done.LP, done.pending_recap) == ("EUW1_23", 76, None)
+    with cog.engine.connect() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM trackertft_stats")) == 23
+        for table in ("trackertft_traits", "trackertft_mobs"):
+            assert conn.scalar(text(f"SELECT count(*) FROM {table}")) == 22
+
+
+def test_missing_channel_retries_without_riot_under_exclusive_lease(cog, linked):
+    bot = SimpleNamespace(fetch_channel=AsyncMock())
+    obj = tracker(cog, bot)
+    cog.requete_perso_bdd("UPDATE tracker SET activation=false WHERE id_compte=11")
+    cog.riot_get = AsyncMock(side_effect=[match_data(), ranked()])
+    cog.chan_discord = lambda guild: SimpleNamespace(tft=None)
+    asyncio.run(cog.tft.updatetft.callback(obj))
+    waiting, = tft_accounts.accounts(cog.engine, 1)
+    assert waiting.pending_recap["match_id"] == "EUW1_9" and waiting.last_match == linked.last_match
+    with cog.engine.connect() as conn:
+        state = conn.execute(text("SELECT * FROM marin_sync")).one()
+        assert state.error == "permission" and state.pending_since and state.retry_at
+
+    cog.chan_discord = lambda guild: SimpleNamespace(tft=101)
+    cog.api_key_tft = None
+    asyncio.run(cog.tft.updatetft.callback(obj))
+    bot.fetch_channel.assert_not_awaited()  # Délai de reprise encore actif.
+    cog.requete_perso_bdd("UPDATE marin_sync SET retry_at=NULL")
+
+    async def concurrent_worker(*args, **kwargs):
+        await cog.tft.updatetft.callback(tracker(cog, bot))
+        return SimpleNamespace(id=12)
+
+    sender = bot.fetch_channel.return_value.send
+    sender.side_effect = concurrent_worker
+    asyncio.run(cog.tft.updatetft.callback(obj))
+    sender.assert_awaited_once()
+    assert cog.riot_get.await_count == 2 and cog.get_matchs_by_puuid.await_count == 1
+    assert tft_accounts.accounts(cog.engine, 1)[0].last_match == "EUW1_9"
+    with cog.engine.connect() as conn:
+        state = conn.execute(text("SELECT * FROM marin_sync")).one()
+        assert state.success_at and not state.error and not state.pending_since and not state.retry_at
 
 
 def test_unit_write_failure_rolls_back_whole_batch(cog, linked):
@@ -403,7 +512,7 @@ def test_full_lobby_persists_only_display_data_and_renders_after_restart(cog, li
     cog.riot_get = AsyncMock(side_effect=[full_lobby(), ranked()])
     bot = SimpleNamespace(fetch_channel=AsyncMock())
     sender = bot.fetch_channel.return_value.send
-    sender.side_effect = [RuntimeError(), None]
+    sender.side_effect = [RuntimeError(), SimpleNamespace(id=12)]
     with pytest.raises(RuntimeError):
         asyncio.run(tracker(cog, bot).update_player(linked, None))
     waiting, = tft_accounts.accounts(cog.engine, 1)

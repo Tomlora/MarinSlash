@@ -7,6 +7,8 @@ from datetime import timedelta
 
 from sqlalchemy import text
 
+from fonctions.reliability import retry_delay
+
 from .calendar import read_calendar
 from .database import transaction
 from .display import stamp
@@ -198,26 +200,79 @@ def review_all():
     monitor()
 
 
-def take_notices():
+NOTICE_PENDING = """
+    FROM fantasy.notice n
+    JOIN fantasy.season s ON s.id=n.season_id JOIN fantasy.league l ON l.id=s.league_id
+    WHERE n.delivered_at IS NULL AND n.expires_at>now() AND l.status<>'cancelled'
+      AND CASE
+          WHEN n.event_key LIKE 'offer:%' THEN n.channel_id=0 AND EXISTS (
+              SELECT FROM fantasy.trade t JOIN fantasy.play_week w
+                  ON t.created_at>=w.starts_at AND t.created_at<w.ends_at
+              WHERE t.season_id=n.season_id AND 'offer:' || t.id=n.event_key
+                AND t.receiver_user=n.private_user AND t.status='pending' AND w.locks_at>now())
+          WHEN n.event_key LIKE 'admin:%' THEN n.channel_id=(
+              SELECT channel_id FROM fantasy.supervision WHERE guild_id=l.guild_id)
+          ELSE n.channel_id=l.channel_id END
+      AND (n.private_user IS NULL OR EXISTS (
+          SELECT FROM fantasy.manager m WHERE m.league_id=l.id
+          AND m.discord_user_id=n.private_user AND m.enrolled))
+"""
+
+
+def take_notices(limit=12):
+    """Un bail de deux minutes par tentative, récupérable après un arrêt brutal."""
     with transaction() as conn:
         return conn.execute(
-            text("""
+            text(f"""
             WITH due AS (
-                SELECT n.season_id,n.event_key,l.guild_id FROM fantasy.notice n
-                JOIN fantasy.season s ON s.id=n.season_id JOIN fantasy.league l ON l.id=s.league_id
-                WHERE n.delivered_at IS NULL AND n.next_attempt<=now() AND n.expires_at>now()
-                  AND l.status<>'cancelled' AND n.channel_id=CASE WHEN n.event_key LIKE 'admin:%'
-                      THEN (SELECT channel_id FROM fantasy.supervision WHERE guild_id=l.guild_id)
-                      ELSE l.channel_id END AND (n.private_user IS NULL OR EXISTS (
-                      SELECT FROM fantasy.manager m WHERE m.league_id=l.id
-                      AND m.discord_user_id=n.private_user AND m.enrolled))
-                ORDER BY n.expires_at LIMIT 12 FOR UPDATE OF n SKIP LOCKED
+                SELECT n.season_id,n.event_key,l.guild_id {NOTICE_PENDING}
+                  AND n.next_attempt<=now()
+                ORDER BY n.expires_at, n.created_at LIMIT :limit FOR UPDATE OF n SKIP LOCKED
             )
-            UPDATE fantasy.notice n SET next_attempt=now()+interval '2 minutes'
+            UPDATE fantasy.notice n SET next_attempt=now()+interval '2 minutes',
+                attempt_count=n.attempt_count+1
             FROM due WHERE n.season_id=due.season_id AND n.event_key=due.event_key
             RETURNING n.*,due.guild_id
-        """)
+        """),
+            dict(limit=limit),
         ).all()
+
+
+# Une reprise de draft peut recréer la même clé. Une réponse de l'ancienne
+# tentative ne doit modifier ni le nouveau tour ni le bail d'un autre worker.
+_CLAIM = """
+    n.season_id=:season AND n.event_key=:key AND n.created_at=:created
+    AND n.channel_id=:channel AND n.attempt_count=:attempt AND n.next_attempt=:lease
+    AND n.delivered_at IS NULL
+"""
+
+
+def _claim(notice):
+    return dict(
+        season=notice.season_id, key=notice.event_key, created=notice.created_at,
+        channel=notice.channel_id, attempt=notice.attempt_count, lease=notice.next_attempt,
+    )
+
+
+def still_pending(notice):
+    """Revérifier la destination et l'échéance après la résolution Discord."""
+    with transaction() as conn:
+        return conn.execute(
+            text(f"SELECT EXISTS (SELECT 1 {NOTICE_PENDING} AND {_CLAIM} AND n.next_attempt>now())"),
+            _claim(notice),
+        ).scalar_one()
+
+
+def failed(notice, reason):
+    """Garder la dernière catégorie d'erreur, sans message privé ni réponse HTTP."""
+    with transaction() as conn:
+        conn.execute(
+            text(f"""
+            UPDATE fantasy.notice n SET last_error=:reason, failed_at=now(),
+                next_attempt=least(n.expires_at, now()+:delay) WHERE {_CLAIM}
+            """),
+            dict(_claim(notice), reason=reason, delay=retry_delay(notice.attempt_count)),
+        )
 
 
 def recap_details(notice):
@@ -244,8 +299,9 @@ def recap_details(notice):
 def delivered(notice, message_id=None):
     with transaction() as conn:
         conn.execute(
-            text("""
-            UPDATE fantasy.notice SET delivered_at=now(),message_id=:mid WHERE season_id=:season AND event_key=:key
-        """),
-            dict(season=notice.season_id, key=notice.event_key, mid=message_id),
+            text(f"""
+            UPDATE fantasy.notice n SET delivered_at=now(),message_id=:mid,
+                last_error=NULL,failed_at=NULL WHERE {_CLAIM}
+            """),
+            dict(_claim(notice), mid=message_id),
         )

@@ -393,7 +393,8 @@ def check_trade_commands(commands, monkeypatch, cog):
     ctx.send.reset_mock()
     monkeypatch.setattr(cog.trades, "propose", lambda **kw: cog.trades.Offer(33, "A", "B", WED))
     asyncio.run(propose.callback(ctx, 42, manager, "j:1", "j:2"))
-    assert "offre:33" in manager.send.call_args.args[0]
+    manager.send.assert_not_awaited()  # le MP est réservé à la file persistante
+    assert "Offre nº 33" in ctx.send.call_args.args[0] and "en attente" in ctx.send.call_args.args[0]
     assert ctx.send.call_args.kwargs["ephemeral"]
     monkeypatch.setattr(
         cog.trades,

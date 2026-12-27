@@ -104,8 +104,18 @@ def initialize_tracking(engine, tracker_id, tft_puuid, last_match, profile):
                "tier": profile.get("tier", "Non-classe"), "rank": profile.get("rank", "0")})
 
 
-def prepare_recap(engine, player, games, pending):
-    """Enregistrer tout le lot et le message à livrer, sans avancer le dernier match annoncé."""
+def saved_placements(engine, player, matches):
+    """Réutiliser les lots déjà importés si Riot s'est interrompu pendant le rattrapage."""
+    with engine.connect() as conn:
+        rows = conn.execute(text("""
+            SELECT match_id, top FROM trackertft_stats
+            WHERE joueur=:id AND match_id=ANY(:matches) AND top IS NOT NULL
+        """), dict(id=player.tft_id, matches=matches))
+        return dict(rows.all())
+
+
+def prepare_recap(engine, player, games, pending=None):
+    """Valider un lot sans avancer le curseur. Seul le dernier lot prépare l'annonce."""
     params = dict(id=player.tft_id, tracker=player.tracker_id, puuid=player.tft_puuid)
     with engine.begin() as conn:
         current = conn.execute(text("""
@@ -139,10 +149,22 @@ def prepare_recap(engine, player, games, pending):
                     ).to_sql(
                         table, con=conn, if_exists="append", index=True, method="multi"
                     )
-        conn.execute(text("""
-            UPDATE trackertft SET pending_recap=CAST(:pending AS jsonb) WHERE id_compte=:id
-        """), dict(id=player.tft_id, pending=json.dumps(pending)))
+        if pending is not None:
+            conn.execute(text("""
+                UPDATE trackertft SET pending_recap=CAST(:pending AS jsonb) WHERE id_compte=:id
+            """), dict(id=player.tft_id, pending=json.dumps(pending)))
         return True
+
+
+def still_pending(engine, player):
+    """Un autre processus a pu livrer ce récap entre la lecture des comptes et la prise du bail."""
+    with engine.connect() as conn:
+        return conn.scalar(text("""
+            SELECT 1 FROM trackertft
+            WHERE id_compte=:id AND tracker_id=:tracker AND btrim(puuid)=:puuid
+              AND pending_recap->>'match_id'=:match
+        """), dict(id=player.tft_id, tracker=player.tracker_id, puuid=player.tft_puuid,
+                   match=player.pending_recap["match_id"]))
 
 
 def confirm_recap(engine, player, pending):

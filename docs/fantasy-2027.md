@@ -76,7 +76,7 @@ Ces projections supposent que le joueur participe à chaque série identifiée d
 
 **Un joueur contre un joueur ou une équipe professionnelle contre une équipe professionnelle.** Les lots et les échanges mixtes sont refusés.
 
-1. Lance `/fantasy echange proposer`, indique la ligue et le manager, puis sélectionne ce que tu donnes et ce que tu souhaites recevoir. Le bot prévient le destinataire en message privé si Discord le permet.
+1. Lance `/fantasy echange proposer`, indique la ligue et le manager, puis sélectionne ce que tu donnes et ce que tu souhaites recevoir. Le bot enregistre l’offre et met en attente un message privé pour le destinataire. Avant chaque envoi, il vérifie que l’offre est toujours ouverte et que la journée n’est pas verrouillée.
 2. Consulte `/fantasy echange liste` pour retrouver tes offres en cours même si les messages privés sont désactivés. Chaque nom de manager est suivi de ce qu’il donne.
 3. Le destinataire utilise `/fantasy echange accepter` ou `/fantasy echange refuser`. L’expéditeur peut retirer son offre avec `/fantasy echange annuler`. Le numéro de l’offre est proposé automatiquement.
 4. Après acceptation, vérifie `/fantasy roster`. Les échanges entre postes différents sont possibles si les deux effectifs restent valides. Si nécessaire, un remplaçant prend le poste laissé libre. Le bot vérifie les deux compositions au moment de proposer puis au moment de conclure.
@@ -124,6 +124,7 @@ Une journée est figée après la fin de la semaine, avec les trois calendriers 
 - `/fantasy gestion draft` permet de suspendre la draft, de la reprendre avec un délai complet ou de l’annuler avec confirmation. L’annulation supprime ses choix et rouvre les inscriptions. Une draft existante sans chronomètre reçoit un délai au prochain choix ou à la reprise.
 - `/fantasy gestion salon` permet de choisir le salon courant ou de désactiver les annonces. Par défaut, le salon de lancement reçoit le début de la draft, les tours, un rappel dans les deux heures avant verrouillage et le bilan de la semaine avec duels, MVP et classement. Le bot doit pouvoir y écrire.
 - Avec les annonces activées, les alertes individuelles passent en message privé si Discord l’autorise. Elles signalent les titulaires hors effectif, annoncés remplaçants ou sans match identifié. Ces indications dépendent des effectifs publiés et des noms d’équipes du calendrier.
+- En cas de refus de Discord ou de panne, le bot réessaie après 2, 4, 8, 16 puis 32 minutes, ensuite toutes les heures jusqu’à l’échéance. Après un redémarrage, il reprend les messages encore valides. Une notification expirée reste consultable dans la boîte du manager.
 
 - Une exclusion bloque la réinscription jusqu’à la levée de l’exclusion dans `/fantasy gestion manager`. Un administrateur du serveur peut utiliser `/fantasy_reprise` pour désigner un autre manager inscrit si Discord confirme l’absence du propriétaire. La reprise est journalisée.
 - Dans `/fantasy gestion ligue`, l’annulation confirmée retire une ligue abandonnée des listes, ferme les opérations et conserve ses historiques. Elle est définitive.
@@ -137,8 +138,11 @@ Le bot utilise la connexion PostgreSQL `API_SQL`. Sur une **base vide uniquement
 2. [Outils de gestion](../fonctions/fantasy/operations.sql)
 3. [Extension de ligue](../fonctions/fantasy/club.sql)
 4. [Reprise des anciennes drafts](../fonctions/fantasy/draft_history.sql) · version 3 de `fantasy.operation_version`
+5. [Suivi des envois Discord](../fonctions/fantasy/delivery.sql) · version 4 de `fantasy.operation_version`
 
 La version 3 complète les postes et championnats manquants sans écraser les choix déjà renseignés. Elle privilégie le poste d’origine du titulaire et utilise le poste connu du joueur pour un remplaçant sans poste enregistré. Pour retrouver le championnat, elle consulte l’historique des équipes à la date du choix. Si cette date manque, elle utilise la première composition issue de la draft ou, à défaut, le début de la draft. Si le championnat reste introuvable au calcul des scores, le bot indique le joueur dont il faut vérifier l’historique.
+
+La version 4 conserve les confirmations existantes. Dans `fantasy.notice`, le bot enregistre le nombre de tentatives, la date et la catégorie du dernier échec. Il renseigne `delivered_at` uniquement après confirmation par Discord. Un blocage de permissions (`forbidden`) ou une destination introuvable (`unavailable`) laisse le message en attente jusqu’à `expires_at`. Vérifie les droits du salon ou les réglages des messages privés. Chaque tentative réserve la notification deux minutes. Si Discord a accepté un message juste avant une interruption, le bot réutilise le même identifiant lors de la reprise pour limiter les doublons pendant la fenêtre de déduplication de Discord.
 
 | Travail | Fréquence | Protection |
 | --- | --- | --- |

@@ -11,6 +11,7 @@ from fonctions import community as data
 from fonctions import weekly
 from fonctions.gestion_bdd import engine
 from fonctions.lol_season import season_activity
+from fonctions.reliability import delivery
 
 log = logging.getLogger(__name__)
 
@@ -162,7 +163,7 @@ class Weekly(it.Extension):
                 raise data.CommunityError("Salon du bilan inaccessible.")
             if not await asyncio.to_thread(weekly.reserved, engine, job):
                 return
-            sent = await deliver(channel, **args)
+            sent = await deliver(channel, **args, **delivery("weekly", job.guild_id, window[1]))
             message_id = int(sent.id)
         await asyncio.to_thread(weekly.complete, engine, job, window[1], message_id)
 

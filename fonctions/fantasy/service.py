@@ -712,7 +712,9 @@ def _announce_turn(conn, season, user, number, message):
         JOIN fantasy.draft d ON d.season_id=s.id
         WHERE s.id=:season AND d.pick_deadline IS NOT NULL
         ON CONFLICT (season_id,event_key) DO UPDATE SET body=EXCLUDED.body,
-            channel_id=EXCLUDED.channel_id, expires_at=EXCLUDED.expires_at, next_attempt=now(), delivered_at=NULL
+            channel_id=EXCLUDED.channel_id, expires_at=EXCLUDED.expires_at, created_at=now(),
+            next_attempt=now(), delivered_at=NULL, message_id=NULL,
+            attempt_count=0, last_error=NULL, failed_at=NULL
     """),
         dict(season=season, number=number, body=f"{message} · choix nº {number} pour <@{user}>"),
     )

@@ -24,6 +24,13 @@ class Offer:
     requested: str
     deadline: datetime
 
+    def details(self, league_id, sender, recipient):
+        return (
+            f"**Fantasy nº {league_id} · Offre nº {self.id}**\n"
+            f"<@{sender}> donne **{self.offered}** ↔ <@{recipient}> donne **{self.requested}**\n"
+            f"Expire <t:{int(self.deadline.timestamp())}:R>."
+        )
+
 
 def _key(entry):
     return (entry.player.player_id, None) if entry.player else (None, entry.team.team_id)
@@ -170,14 +177,18 @@ def propose(*, league_id, guild_id, discord_user_id, recipient, offered, request
             [dict(trade=trade, manager=m, player=_key(e)[0], team=_key(e)[1]) for m, e in ((a, x), (b, y))],
         )
         _time(conn, week.deadline)
+        offer = Offer(trade, _name(x), _name(y), week.deadline)
         inbox(
             conn,
             season.id,
             f"offer:{trade}",
-            f"Offre nº {trade} de <@{discord_user_id}> · {_name(x)} contre {_name(y)}",
+            f"{offer.details(league_id, discord_user_id, recipient)}\n"
+            f"Sur le serveur d’origine, utilise `/fantasy echange accepter "
+            f"league_id:{league_id} offre:{trade}` ou `/fantasy echange refuser`.",
             recipient,
+            expires=week.deadline,
         )
-        return Offer(trade, _name(x), _name(y), week.deadline)
+        return offer
 
 
 def _transfer(conn, season, before, after, at, reason="trade"):

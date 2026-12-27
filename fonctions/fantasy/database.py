@@ -48,11 +48,15 @@ REQUIRED_SCHEMA_COLUMNS = {
         "event_key",
         "channel_id",
         "body",
+        "created_at",
         "expires_at",
         "delivered_at",
         "next_attempt",
         "private_user",
         "message_id",
+        "attempt_count",
+        "last_error",
+        "failed_at",
     },
     "stat_correction": {
         "id",
@@ -182,6 +186,8 @@ def prepare_season() -> None:
             connection.exec_driver_sql(
                 Path(__file__).with_name("draft_history.sql").read_text(encoding="utf-8")
             )
+        if not connection.execute(text("SELECT 1 FROM fantasy.operation_version WHERE version=4")).scalar():
+            connection.exec_driver_sql(Path(__file__).with_name("delivery.sql").read_text(encoding="utf-8"))
 
 
 def schema_is_ready() -> bool:
