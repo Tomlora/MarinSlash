@@ -3,7 +3,7 @@ import asyncio
 import io
 import os
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import interactions
 import pytest
@@ -132,6 +132,16 @@ def test_missing_acknowledgment_keeps_lol_cursor(db):
     assert row(db, "marin_sync").pending_since
 
 
+def test_long_rate_pause_persists_without_advancing_cursor(db):
+    job = Scenario(db)
+    job.fetch.side_effect = reliable.Incident("rate", status=429, retry_after=400)
+    with pytest.raises(reliable.Incident, match="rate"):
+        asyncio.run(job.sync())
+    state = row(db, "marin_sync")
+    assert state.error == "rate" and (state.retry_at - state.checked_at).total_seconds() == 400
+    assert row(db).id == 1 and not job.render.called and not job.send.called
+
+
 def test_previously_saved_game_gets_summary_without_duplicate_sql(db):
     write(db, "INSERT INTO matchs VALUES(1,'EUW1_2','FLEX',true)")
     job = Scenario(db)
@@ -204,4 +214,53 @@ def test_riot_trace_throttles_and_pauses_only_riot_requests(monkeypatch):
         assert reliable._interval[key] == 1.2
         request.url.host = "ddragon.leagueoflegends.com"
         await trace.on_request_end.send(None, None, request)
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("status, code", [(401, "key"), (403, "key"), (404, "riot"), (503, "riot")])
+def test_riot_trace_distinguishes_http_errors_and_preserves_spectator_404(status, code):
+    async def scenario():
+        trace = reliable.riot_trace("test-http")
+        trace.freeze()
+        request = SimpleNamespace(
+            url=SimpleNamespace(host="euw1.api.riotgames.com", path="/riot/account/v1/accounts/by-puuid/secret"),
+            response=SimpleNamespace(status=status, headers={}, release=lambda: None),
+        )
+        with pytest.raises(reliable.Incident) as info:
+            await trace.on_request_end.send(None, None, request)
+        assert reliable.error_code(info.value) == code
+        message = reliable.describe_error(info.value)
+        assert f"HTTP {status}" in message and "compte" in message and "secret" not in message
+        request.url.path = "/lol/spectator/v5/active-games/by-summoner/secret"
+        request.response.status = 404
+        await trace.on_request_end.send(None, None, request)
+    asyncio.run(scenario())
+
+
+def test_logs_do_not_include_unsanitized_text_or_confuse_discord_and_riot():
+    import aiohttp
+    limited = reliable.Incident("rate", status=429, rate_type="secret")
+    assert "secret" not in reliable.describe_error(limited)
+    assert "secret" not in reliable.describe_error(ValueError("secret"))
+    assert "secret" not in reliable.describe_error(reliable.Incident("secret"))
+    with pytest.raises(reliable.Incident) as info:
+        with reliable.discord_request():
+            raise aiohttp.ClientResponseError(None, (), status=429, message="secret")
+    message = reliable.describe_error(info.value)
+    assert "discord" in message and "HTTP 429" in message and "Riot" not in message and "secret" not in message
+
+
+def test_riot_retry_never_replays_processing_or_non_429_failures():
+    async def scenario():
+        session = MagicMock()
+        with pytest.raises(reliable.Incident, match="rate"):
+            async with reliable.riot_get(session, "test"):
+                raise reliable.Incident("rate", status=429)
+        session.get.assert_called_once()
+        session.get.reset_mock()
+        session.get.return_value.__aenter__.side_effect = reliable.Incident("key", status=403)
+        with pytest.raises(reliable.Incident, match="key"):
+            async with reliable.riot_get(session, "test"):
+                pytest.fail("Aucune lecture après un refus")
+        session.get.assert_called_once()
     asyncio.run(scenario())

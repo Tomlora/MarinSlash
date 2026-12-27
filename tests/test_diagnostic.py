@@ -96,6 +96,19 @@ def test_real_channel_overrides_and_ownership(cog):
     assert "joindre" in problem and "intégrer" in problem
 
 
+def test_quota_visible_immediately_without_triggering_an_early_alert(db):
+    db.sql("""
+        INSERT INTO marin_sync(guild_id,source,account_id,checked_at,error,failing_since,retry_at) VALUES
+          (7,'lol',1,now(),'rate',now(),now()+interval '2 minutes'),
+          (8,'lol',4,now(),'rate',now(),now()+interval '1 minute')
+    """)
+    report = data.read(db, 7)
+    assert "Quota Riot (HTTP 429) · 1 compte · reprise possible <t:" in report.message()
+    assert not report.issues
+    db.sql("UPDATE marin_sync SET failing_since=now()-interval '16 minutes'")
+    assert data.read(db, 7).issues == {"LoL · quota Riot atteint"}
+
+
 def test_scope_and_pending_counts(db, monkeypatch):
     db.sql("""
         INSERT INTO marin_sync(guild_id,source,account_id,checked_at,error,backlog,pending_since) VALUES

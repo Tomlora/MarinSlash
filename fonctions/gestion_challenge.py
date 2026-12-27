@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import aiohttp
 
 from fonctions import challenge_store as store
+from fonctions import reliability
 from fonctions.challenge_progress import normalize
 
 log = logging.getLogger(__name__)
@@ -29,8 +30,8 @@ def account_lock(joueur):
 async def request(session, path):
     from utils.params import api_key_lol, my_region
     url = f'https://{my_region}.api.riotgames.com/lol/challenges/v1/{path}'
-    async with session.get(url, headers={'X-Riot-Token': api_key_lol},
-                           timeout=aiohttp.ClientTimeout(total=12)) as response:
+    async with reliability.riot_get(session, url, headers={'X-Riot-Token': api_key_lol},
+                                    timeout=aiohttp.ClientTimeout(total=12)) as response:
         if response.status != 200:
             raise RuntimeError(f'Challenges Riot indisponibles (HTTP {response.status})')
         return await response.json()
@@ -56,7 +57,7 @@ async def observe(joueur, puuid, match_id=None, initialize_only=False):
         previous, _ = await asyncio.to_thread(store.profile, joueur)
         if initialize_only and previous:
             return previous
-        async with aiohttp.ClientSession() as session:
+        async with aiohttp.ClientSession(trace_configs=[reliability.riot_trace("lol")]) as session:
             config = await catalog(session)
             player = await request(session, f'player-data/{puuid}')
         current = normalize(player, config, datetime.now(timezone.utc).isoformat())
@@ -71,6 +72,6 @@ async def recap_snapshot(joueur, puuid, match_id, capture=False):
         if capture:
             return await asyncio.wait_for(observe(joueur, puuid, match_id), timeout=35)
         return await asyncio.wait_for(asyncio.to_thread(store.load_match, match_id, joueur), timeout=10)
-    except Exception:
-        log.exception('Challenges non disponibles pour %s / %s', match_id, joueur)
+    except Exception as exc:
+        log.warning("Challenges indisponibles pour le compte %s (%s)", joueur, reliability.describe_error(exc))
         return None

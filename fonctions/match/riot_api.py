@@ -9,6 +9,7 @@ import pandas as pd
 from io import BytesIO
 from urllib.parse import quote
 from PIL import Image
+from fonctions.reliability import Incident, riot_get
 from utils.params import api_key_lol, region, my_region
 
 
@@ -42,7 +43,7 @@ async def get_data_champ_tags(session, version):
 
 async def get_challenges_config(session):
     """Récupère la configuration des challenges."""
-    async with session.get(f'https://{my_region}.api.riotgames.com/lol/challenges/v1/challenges/config?api_key={api_key_lol}') as challenge_config:
+    async with riot_get(session, f'https://{my_region}.api.riotgames.com/lol/challenges/v1/challenges/config?api_key={api_key_lol}') as challenge_config:
         return await challenge_config.json()
 
 
@@ -52,7 +53,7 @@ async def get_challenges_config(session):
 
 async def get_summoner_by_riot_id(session: aiohttp.ClientSession, riot_id, riot_tag):
     """Récupère les informations d'un joueur par son Riot ID."""
-    async with session.get(
+    async with riot_get(session,
         f'https://europe.api.riotgames.com/riot/account/v1/accounts/by-riot-id/{quote(riot_id, safe="")}/{quote(riot_tag, safe="")}',
         params={'api_key': api_key_lol}
     ) as session_summoner:
@@ -62,7 +63,7 @@ async def get_summoner_by_riot_id(session: aiohttp.ClientSession, riot_id, riot_
 
 async def get_summoner_by_puuid(puuid, session):
     """Récupère les informations d'un joueur par son PUUID."""
-    async with session.get(
+    async with riot_get(session,
         f'https://europe.api.riotgames.com/riot/account/v1/accounts/by-puuid/{puuid}',
         params={'api_key': api_key_lol}
     ) as session_summoner:
@@ -72,7 +73,7 @@ async def get_summoner_by_puuid(puuid, session):
 
 async def get_summoner_by_name(session: aiohttp.ClientSession, key):
     """Récupère les informations d'un joueur par son nom (ancienne méthode)."""
-    async with session.get(
+    async with riot_get(session,
         f'https://{my_region}.api.riotgames.com/lol/summoner/v4/summoners/by-name/{key}',
         params={'api_key': api_key_lol}
     ) as session_summoner:
@@ -82,7 +83,7 @@ async def get_summoner_by_name(session: aiohttp.ClientSession, key):
 
 async def get_summonerinfo_by_puuid(puuid, session):
     """Récupère les informations détaillées d'un joueur par son PUUID."""
-    async with session.get(
+    async with riot_get(session,
         f'https://{my_region}.api.riotgames.com/lol/summoner/v4/summoners/by-puuid/{puuid}',
         params={'api_key': api_key_lol}
     ) as session_summoner:
@@ -94,17 +95,19 @@ async def get_summonerinfo_by_puuid(puuid, session):
 
 async def get_league_by_puuid(session: aiohttp.ClientSession, me):
     """Récupère les stats de ligue d'un joueur."""
-    async with session.get(
+    async with riot_get(session,
         f"https://{my_region}.api.riotgames.com/lol/league/v4/entries/by-puuid/{me}",
         params={'api_key': api_key_lol}
     ) as session_league:
+        if session_league.status == 404:
+            return []
         stats = await session_league.json()
     return stats
 
 
 async def get_data_rank(session, puuid):
     """Récupère le rang d'un joueur."""
-    async with session.get(
+    async with riot_get(session,
         f'https://{my_region}.api.riotgames.com/lol/league/v4/entries/by-puuid/{puuid}?api_key={api_key_lol}'
     ) as session_rank:
         if session_rank.status == 404:
@@ -114,7 +117,7 @@ async def get_data_rank(session, puuid):
 
 async def get_champion_masteries(session, puuid):
     """Récupère les maîtrises de champion d'un joueur."""
-    async with session.get(
+    async with riot_get(session,
         f'https://{my_region}.api.riotgames.com/lol/champion-mastery/v4/champion-masteries/by-puuid/{puuid}',
         params={'api_key': api_key_lol}
     ) as data_masteries:
@@ -128,7 +131,7 @@ async def get_ranks_all_participants(session, puuid_liste):
     async def fetch_one(puuid):
         async with semaphore:
             try:
-                async with session.get(
+                async with riot_get(session,
                     f'https://{my_region}.api.riotgames.com/lol/league/v4/entries/by-puuid/{puuid}',
                     params={'api_key': api_key_lol}
                 ) as resp:
@@ -154,7 +157,7 @@ async def get_list_matchs_with_me(session: aiohttp.ClientSession, me, params):
 
     while attemps < 5:
         try:
-            async with session.get(
+            async with riot_get(session,
                 f'https://{region}.api.riotgames.com/lol/match/v5/matches/by-puuid/{me["puuid"]}/ids?',
                 params=params
             ) as session_match:
@@ -163,7 +166,9 @@ async def get_list_matchs_with_me(session: aiohttp.ClientSession, me, params):
                     print(session_match.reason)
                 my_matches = await session_match.json()
                 break
-        except:
+        except Incident:
+            raise
+        except Exception:
             attemps += 1
             await asyncio.sleep(5)
             if attemps >= 5:
@@ -184,7 +189,7 @@ async def get_list_matchs_with_puuid(session: aiohttp.ClientSession, puuid, para
 
     while attemps < 5:
         try:
-            async with session.get(
+            async with riot_get(session,
                 f'https://{region}.api.riotgames.com/lol/match/v5/matches/by-puuid/{puuid}/ids?',
                 params=params
             ) as session_match:
@@ -195,6 +200,8 @@ async def get_list_matchs_with_puuid(session: aiohttp.ClientSession, puuid, para
                     print(session_match.reason)
                 my_matches = await session_match.json()
                 break
+        except Incident:
+            raise
         except Exception:
             if strict:
                 raise
@@ -208,12 +215,11 @@ async def get_list_matchs_with_puuid(session: aiohttp.ClientSession, puuid, para
 
 async def get_match_detail(session: aiohttp.ClientSession, match_id, params):
     """Récupère les détails d'un match."""
-    from fonctions.reliability import Incident
     attemps = 0
 
     while attemps < 5:
         try:
-            async with session.get(
+            async with riot_get(session,
                 f'https://{region}.api.riotgames.com/lol/match/v5/matches/{match_id}',
                 params=params
             ) as session_match_detail:
@@ -235,7 +241,7 @@ async def get_match_detail(session: aiohttp.ClientSession, match_id, params):
 
 async def get_match_timeline(session: aiohttp.ClientSession, match_id):
     """Récupère la timeline d'un match."""
-    async with session.get(
+    async with riot_get(session,
         f'https://{region}.api.riotgames.com/lol/match/v5/matches/{match_id}/timeline',
         params={'api_key': api_key_lol}
     ) as session_timeline:
@@ -249,7 +255,7 @@ async def get_match_timeline(session: aiohttp.ClientSession, match_id):
 
 async def get_spectator(session, puuid):
     """Récupère les données d'une partie en cours."""
-    async with session.get(
+    async with riot_get(session,
         f'https://{my_region}.api.riotgames.com/lol/spectator/v5/active-games/by-summoner/{puuid}?api_key={api_key_lol}'
     ) as session_spectator:
         if session_spectator.status == 404:
