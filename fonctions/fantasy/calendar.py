@@ -154,10 +154,11 @@ def store_schedule(matches: list[ProviderMatch]) -> int:
                 games_expected=EXCLUDED.games_expected, updated_at=now()
             WHERE old.competition_code=EXCLUDED.competition_code
               AND (old.status <> 'completed' OR EXCLUDED.status IN ('completed','cancelled'))
-              AND (old.scheduled_at_utc,old.team1_label,old.team2_label,old.status,
+              -- Une série à venir réellement revue garde son propre horodatage de fraîcheur.
+              AND (EXCLUDED.status='scheduled' OR (old.scheduled_at_utc,old.team1_label,old.team2_label,old.status,
                    old.best_of,old.games_expected,old.tournament) IS DISTINCT FROM
                   (EXCLUDED.scheduled_at_utc,EXCLUDED.team1_label,EXCLUDED.team2_label,
-                   EXCLUDED.status,EXCLUDED.best_of,EXCLUDED.games_expected,EXCLUDED.tournament)
+                   EXCLUDED.status,EXCLUDED.best_of,EXCLUDED.games_expected,EXCLUDED.tournament))
         """), rows)
         _retire_backups(conn)
     return len(matches)
