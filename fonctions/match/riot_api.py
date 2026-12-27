@@ -254,6 +254,7 @@ async def get_spectator(session, puuid):
     ) as session_spectator:
         if session_spectator.status == 404:
             return None
+        session_spectator.raise_for_status()
         return await session_spectator.json()
 
 

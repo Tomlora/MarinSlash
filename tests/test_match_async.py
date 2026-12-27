@@ -8,12 +8,16 @@ import logging
 from pathlib import Path
 import threading
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, Mock
+from urllib.parse import quote
 
 import aiohttp
 import interactions
 import pandas as pd
 from PIL import Image
 from fonctions.lol_season import season_activity
+from fonctions import reliability
+from test_discord_commands import load
 import pytest
 
 
@@ -375,8 +379,93 @@ def test_actual_live_recap_keeps_routing_and_challenge_capture(mode, channel):
     asyncio.run(scenario())
 
 
+@pytest.fixture
+def spectator(load):
+    import sys
+
+    riot = load("fonctions.match.riot_api")
+    riot.get_version = AsyncMock(return_value={"n": {"profileicon": "16.1"}})
+    riot.get_champ_list = AsyncMock(return_value={"data": {"Lux": {"key": "99", "id": "Lux"}}})
+    sys.modules["utils.lol"].dict_id_q = {420: "RANKED"}
+    masteries = load("fonctions.match.masteries")
+    session = MagicMock()
+    game = {"gameId": 123, "gameQueueConfigId": 420, "participants": [
+        {"puuid": "other", "teamId": 200, "riotId": "Player#NA", "championId": 12},
+        {"puuid": "target", "teamId": 100, "riotId": "My Player#EUW", "championId": 99, "profileIconId": 7},
+    ]}
+    response = Mock(status=200, json=AsyncMock(return_value=game))
+    session.get.return_value.__aenter__.return_value = response
+    member = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=1)))
+    owner = SimpleNamespace(bot=SimpleNamespace(fetch_member=AsyncMock(return_value=member)))
+    player = SimpleNamespace(id_compte=9, server_id=7, puuid="target", discord=42, id="122",
+                             riot_id="player", riot_tagline="EUW", spec_tracker=True, spec_send=False, banned=False)
+    write = Mock()
+    handler = method("_spectator", get_spectator_data=masteries.get_spectator_data,
+                     quote=quote, reliability=reliability, requete_perso_bdd=write)
+    owner._spectator = lambda *args: handler(owner, *args)
+    sync = method("_sync_account", engine=None, lol_tracking=SimpleNamespace(sync=AsyncMock(return_value=None)))
+    return SimpleNamespace(run=lambda: asyncio.run(sync(owner, player, session)), player=player, game=game,
+                           response=response, send=member.send, write=write, riot=riot, bot=owner.bot)
+
+
+def test_spectator_no_game_is_normal(spectator, caplog):
+    spectator.response.status = 404
+    spectator.run()
+    spectator.response.json.assert_not_awaited()
+    spectator.riot.get_version.assert_not_awaited()
+    spectator.bot.fetch_member.assert_not_awaited()
+    spectator.write.assert_not_called()
+    assert not caplog.records
+
+
+def test_spectator_active_game_uses_puuid_and_confirms_dm(spectator, caplog):
+    spectator.run()
+    spectator.bot.fetch_member.assert_awaited_once_with(42, 7)
+    spectator.send.assert_awaited_once()
+    kwargs = spectator.send.await_args.kwargs
+    embed = kwargs["embeds"]
+    assert "My%20Player%23EUW,Player%23NA" in embed.fields[1].value
+    assert "lux/build/" in embed.fields[-1].value and embed.thumbnail.url.endswith("/7.png")
+    assert embed.fields[0].value == "RANKED" and kwargs["enforce_nonce"]
+    assert spectator.write.call_args.args[1] == {"id_compte": 9, "puuid": "target"}
+    assert not caplog.records
+
+
+def test_spectator_ignores_finished_game(spectator, caplog):
+    spectator.player.id = "EUW1_123"
+    spectator.run()
+    spectator.bot.fetch_member.assert_not_awaited()
+    spectator.write.assert_not_called()
+    assert not caplog.records
+
+
+def test_spectator_keeps_links_when_assets_are_missing(spectator):
+    spectator.riot.get_version.side_effect = TimeoutError
+    for participant in spectator.game["participants"]:
+        participant.pop("riotId")
+    spectator.run()
+    embed = spectator.send.await_args.kwargs["embeds"]
+    assert "op.gg" in embed.fields[1].value and len(embed.fields) == 3
+    spectator.write.assert_called_once()
+
+
+@pytest.mark.parametrize("error", ["no_ack", "discord", "riot"])
+def test_spectator_failure_does_not_invalidate_match_tracking(spectator, caplog, error):
+    if error == "riot":
+        spectator.response.status = 503
+        spectator.response.raise_for_status.side_effect = aiohttp.ClientError("secret")
+    elif error == "discord":
+        spectator.send.side_effect = TimeoutError("secret")
+    else:
+        spectator.send.return_value = None
+    spectator.run()
+    spectator.write.assert_not_called()
+    assert "Alerte spectateur LoL" in caplog.text and "secret" not in caplog.text
+    if error == "riot":
+        spectator.send.assert_not_awaited()
+
+
 def test_actual_tracker_tick_moves_sql_off_loop_and_isolates_failures():
-    from fonctions import reliability
 
     async def scenario():
         thread = threading.get_ident()

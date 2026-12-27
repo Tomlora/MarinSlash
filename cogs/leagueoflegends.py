@@ -1,4 +1,5 @@
 from pathlib import Path
+from urllib.parse import quote
 import logging
 from fonctions.match_worker import run_match_job, fetch_rows
 from fonctions import lol_daily, lol_tracking, reliability
@@ -41,13 +42,12 @@ from fonctions.gestion_bdd import (engine, lire_bdd,
                                    get_tag)
 
 # Import de la nouvelle classe MatchLol
-from fonctions.match import MatchLol
+from fonctions.match import MatchLol, get_spectator_data
 
 from fonctions.match.riot_api import (
                              get_summoner_by_puuid,
                              get_list_matchs_with_puuid,
-                             get_league_by_puuid,
-                             get_spectator
+                             get_league_by_puuid
                              )
 
 from fonctions.match.records import top_records, get_id_account_bdd, get_stat_null_rules
@@ -1399,33 +1399,45 @@ class LeagueofLegends(Extension):
                 await self.updaterank(player.id_compte, player.riot_id, player.riot_tagline, channels,
                                       session, player.puuid, player.discord)
         if player.spec_tracker and (last or not player.spec_send) and not player.banned:
-            await self._spectator(player, session, last or str(player.id))
+            try:
+                await self._spectator(player, session, last or str(player.id))
+            except Exception as exc:
+                logging.getLogger(__name__).warning(
+                    "Alerte spectateur LoL indisponible pour le compte %s (%s)",
+                    player.id_compte, type(exc).__name__,
+                )
 
     async def _spectator(self, player, session, id_last_game):
-        puuid, riot_id, riot_tagline = player.puuid, player.riot_id, player.riot_tagline
-        server_id, discord_id, id_compte = player.server_id, player.discord, player.id_compte
-        url, gamemode, id_game, champ_joueur, icon = await get_spectator(session, puuid)
-        url_opgg = f'https://www.op.gg/summoners/euw/{riot_id.replace(" ", "")}-{riot_tagline}/ingame'
-        league_of_graph = f'https://porofessor.gg/fr/live/euw/{riot_id.replace(" ", "")}-{riot_tagline}'
+        url, mode, game_id, champion, icon = await get_spectator_data(player.puuid, session)
+        if game_id is None or str(game_id) == str(id_last_game).removeprefix("EUW1_"):
+            return
 
-        if url is not None:
-            member = await self.bot.fetch_member(discord_id, server_id)
+        slug = quote(f'{player.riot_id.replace(" ", "")}-{player.riot_tagline}', safe="")
+        opgg = f"[Partie en cours](https://www.op.gg/summoners/euw/{slug}/ingame)"
+        if url:
+            opgg += f" | [Participants]({url})"
+        embed = interactions.Embed(title=f"{player.riot_id.upper()} · Analyse de la partie en cours")
+        embed.add_field(name="Mode de jeu", value=mode)
+        embed.add_field(name="OP.GG", value=opgg)
+        embed.add_field(name="Porofessor", value=f"[Analyse en direct](https://porofessor.gg/fr/live/euw/{slug})")
+        if champion:
+            embed.add_field(name="Lolalytics", value=f"[{champion}](https://lolalytics.com/lol/{champion.lower()}/build/)")
+        if icon:
+            embed.set_thumbnail(url=icon)
 
-            if id_last_game != str(id_game):
-                embed = interactions.Embed(
-                    title=f'{riot_id.upper()} : Analyse de la game prête !')
-                embed.add_field(name='Mode de jeu', value=gamemode)
-                embed.add_field(name='OPGG', value=f"[General]({url_opgg}) | [Detail]({url}) ")
-                embed.add_field(name='League of Graph', value=f"[{riot_id.upper()}]({league_of_graph})")
-                embed.add_field(name='Lolalytics', value=f'[{champ_joueur.capitalize()}](https://lolalytics.com/lol/{champ_joueur}/build/)')
-                embed.set_thumbnail(url=icon)
-
-                await member.send(embeds=embed, **reliability.delivery("spectator", server_id, id_compte, id_game))
-
-                (await asyncio.to_thread(requete_perso_bdd,
-                    'UPDATE tracker SET spec_send = :spec WHERE id_compte = :id_compte',
-                    {'spec': True, 'id_compte': id_compte},
-                ))
+        member = await self.bot.fetch_member(player.discord, player.server_id)
+        if not member:
+            raise reliability.Incident("permission")
+        sent = await member.send(
+            embeds=embed, **reliability.delivery("spectator", player.server_id, player.id_compte, game_id),
+        )
+        if not sent or not sent.id:
+            raise reliability.Incident("discord")
+        await asyncio.to_thread(
+            requete_perso_bdd,
+            "UPDATE tracker SET spec_send = true WHERE id_compte = :id_compte AND puuid = :puuid",
+            {"id_compte": player.id_compte, "puuid": player.puuid},
+        )
 
     @Task.create(IntervalTrigger(minutes=5))
     async def update(self):
