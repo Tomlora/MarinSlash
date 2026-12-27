@@ -17,6 +17,7 @@ from .service import (
     _manager_rows,
     _clean_name,
     _announce_turn,
+    draft_destination,
 )
 
 
@@ -37,7 +38,10 @@ def _remind(conn, league, season, reason, only=None):
         users = {m.id: m.discord_user_id for m in ordered}
         target = users[manager_for_pick(list(users), row.number)]
         if only is None or only == target:
-            _announce_turn(conn, season.id, target, row.number, reason)
+            _announce_turn(
+                conn, season.id, target, row.number, reason,
+                destination=draft_destination(league.draft_platform, league.id),
+            )
 
 
 def owner(conn, league_id, guild_id, user):
@@ -202,7 +206,10 @@ def manage(
             except IntegrityError as exc:
                 raise FantasyServiceError("Nom de saison déjà utilisé.") from exc
             conn.execute(text("UPDATE fantasy.manager SET draft_position=NULL WHERE league_id=:league"), args)
-            conn.execute(text("UPDATE fantasy.league SET status='registration' WHERE id=:league"), args)
+            conn.execute(
+                text("""UPDATE fantasy.league SET status='registration',draft_platform='discord',
+                        draft_seconds=120 WHERE id=:league"""), args,
+            )
             return "Nouveau split ouvert. Les managers restent inscrits, les choix repartent à zéro."
         if league.status != "draft" or action not in {"pause", "reprendre", "annuler"}:
             raise FantasyServiceError("Aucun draft en cours pour cette action.")
@@ -216,7 +223,10 @@ def manage(
         if action == "annuler":
             conn.execute(text("DELETE FROM fantasy.draft WHERE season_id=:season AND status='active'"), args)
             conn.execute(text("UPDATE fantasy.manager SET draft_position=NULL WHERE league_id=:league"), args)
-            conn.execute(text("UPDATE fantasy.league SET status='registration' WHERE id=:league"), args)
+            conn.execute(
+                text("""UPDATE fantasy.league SET status='registration',draft_platform='discord',
+                        draft_seconds=120 WHERE id=:league"""), args,
+            )
             return "Draft annulé et choix retirés. Les inscriptions sont rouvertes."
         paused = action == "pause"
         changed = conn.execute(

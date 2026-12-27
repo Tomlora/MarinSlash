@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% if league %}{{ league.name }} · {{ tabs.get(view, "Fantasy") }} — {% endif %}Marin Fantasy</title>
+  <link rel="stylesheet" href="/static/fantasy.css">
+  <script defer src="/static/fantasy.js"></script>
+</head>
+<body>
+{% macro csrf() -%}<input type="hidden" name="csrf" value="{{ session.csrf }}">{%- endmacro %}
+{% macro confirm(label="Je confirme") -%}
+<label class="check"><input type="checkbox" name="confirm" required> {{ label }}</label>
+{%- endmacro %}
+{% macro hidden(name, value) -%}<input type="hidden" name="{{ name }}" value="{{ value }}">{%- endmacro %}
+{% macro tag(code) -%}<span class="tag {{ code }}">{{ code }}</span>{%- endmacro %}
+{% macro post(action, label, value='', key='', style='') -%}
+<form method="post">{{ csrf() }}{% if key %}{{ hidden(key, value) }}{% endif %}
+  <button name="action" value="{{ action }}" class="{{ style }}">{{ label }}</button>
+</form>
+{%- endmacro %}
+{% macro report_text(text) %}
+<div class="report">{% for row in (text|plain(names|default({}))).splitlines() if row %}
+  <div>{{ row }}</div>
+{% endfor %}</div>
+{% endmacro %}
+<header><div class="wrap row">
+  <a class="brand" href="/"><i></i>MARIN <span>FANTASY</span></a>
+  {% if session %}
+    <div class="row"><a href="/?serveur={{ guild.id }}" class="quiet">{{ guild.name }}</a>
+      <span class="identity">{{ me.display_name }}</span>
+      <form method="post" action="/deconnexion">{{ csrf() }}<button class="ghost">Déconnexion</button></form>
+    </div>
+  {% elif not board %}<a class="quiet" href="/demo">Essayer une saison</a>{% endif %}
+</div></header>
+<main class="wrap">
+{% if league %}
+  <div class="row heading">
+    <div><a class="kicker" href="/?serveur={{ guild.id }}">← Mes ligues</a>
+      <h1>{{ league.name }}</h1><p>{{ league.season_name }} · Nº {{ league.league_id }} · {{ league.managers|length }}/{{ league.max_managers }} managers</p>
+    </div>
+    {% if member %}<a class="btn ghost" href="{{ base }}bilan?vue=notifications">Notifications</a>{% endif %}
+  </div>
+  <nav>{% for key,title in tabs.items() %}<a href="{{ base }}{{ key }}" {% if view==key %}aria-current="page"{% endif %}>{{ title }}</a>{% endfor %}</nav>
+{% endif %}
+{% if flash %}<div class="alert {{ 'warn' if flash.startswith('Opération refusée') }}" role="status">{{ flash|plain(names|default({})) }}</div>{% endif %}
+{% block content %}{% endblock %}
+</main>
+<footer class="wrap row"><span>Marin Fantasy &nbsp; / &nbsp; 2027</span><span>Horaires de Paris · LFL &nbsp; LEC &nbsp; LCS</span></footer>
+</body></html>

@@ -1,0 +1,18 @@
+{% extends 'base.html' %}
+{% block content %}
+<section class="panel">
+  <div class="row"><h2>Semaine du {{ (cal.start|date)[:10] }}</h2>
+   <form class="actions"><label>Semaines à venir<input name="semaine" type="number" min="0" max="52" value="{{ [offset,0]|max }}"></label><button class="ghost">Afficher</button></form>
+  </div>
+  <p>{{ "Équipes verrouillées depuis le" if cal.locked else "Limite commune" }} {{ cal.deadline|date }} · <a href="{{ base }}calendrier">Prochaine journée</a></p>
+  {% if cal.missing %}<p class="warn">Horaires à confirmer pour {{ cal.missing|join(", ") }}.</p>{% endif %}
+  {% if cal.backup %}<p>Horaires de secours LoL Esports · {{ cal.backup|join(", ") }}</p>{% endif %}
+  {% for m in cal.matches %}
+    <div class="line">{{ tag(m.competition_code) }}<span>{{ m.scheduled_at_utc|date }}</span>
+      <strong class="grow">{{ m.team1_label or "?" }} – {{ m.team2_label or "?" }}</strong>
+      {% if m.best_of %}<span>BO{{ m.best_of }}</span>{% endif %}<small>{{ m.games }} manche(s) importée(s)</small>
+    </div>
+  {% else %}<p>Aucune série datée sur cette semaine.</p>{% endfor %}
+  {% if cal.refreshed %}<small>Dernière vérification le {{ cal.refreshed|date }}</small>{% endif %}
+</section>
+{% endblock %}

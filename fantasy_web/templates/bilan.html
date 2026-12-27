@@ -1,0 +1,11 @@
+{% extends 'base.html' %}
+{% block content %}
+<section class="panel">
+  <form class="actions">
+    <label>Analyse<select name="vue">{% for k,v in reports.items() %}<option value="{{ k }}" {{ "selected" if report==k }}>{{ v }}</option>{% endfor %}</select></label>
+    <label>Journée<input type="number" min="1" max="999" name="journee" value="{{ day or '' }}" placeholder="Dernière"></label>
+    <label>Page<input type="number" min="1" name="page" value="{{ page }}"></label><button>Actualiser</button>
+  </form>
+  {{ report_text(body) }}
+</section>
+{% endblock %}

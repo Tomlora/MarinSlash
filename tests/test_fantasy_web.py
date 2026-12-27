@@ -1,0 +1,255 @@
+"""Tests HTTP sans Discord, avec le même schéma isolé que les commandes Fantasy."""
+import asyncio
+import re
+import socket
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+from interactions import ChannelType, Permissions
+
+import test_fantasy_postgres as fixtures
+import test_fantasy_draft_platform as draft_fixtures
+from fantasy_web import auth, create_app, listen_port, start, views
+from fonctions.fantasy import database, events, service, trades
+
+engine = fixtures.engine
+drafted = fixtures.drafted
+league = draft_fixtures.league
+postgres = pytest.mark.skipif(not fixtures.URL, reason="PostgreSQL fantasy_test non configuré")
+
+
+class Guild:
+    id, name = 1, "Serveur de test"
+    channels = (
+        SimpleNamespace(id=32, name="annonces", type=ChannelType.GUILD_TEXT),
+        SimpleNamespace(id=999, name="privé", type=ChannelType.GUILD_TEXT),
+    )
+
+    def __init__(self):
+        def permissions(channel):
+            return Permissions.VIEW_CHANNEL | Permissions.SEND_MESSAGES if channel.id == 32 else Permissions.NONE
+
+        self.me = SimpleNamespace(channel_permissions=permissions)
+        self.members = {
+            u: SimpleNamespace(id=u, display_name=n, bot=False, pending=False, channel_permissions=permissions)
+            for u, n in [(7, "Atlas"), (8, "Lyra"), (9, "Orion")]
+        }
+
+    def get_member(self, uid):
+        return self.members.get(uid)
+
+    async def fetch_member(self, uid, *, force):
+        assert force
+        return self.get_member(uid)
+
+
+def site(monkeypatch, guild=None):
+    guild = guild or Guild()
+    bot = SimpleNamespace(get_guild=lambda i: guild if i == 1 else None)
+
+    async def identity(config, code):
+        return int(code)
+
+    monkeypatch.setattr(auth, "identity", identity)
+    return create_app(bot, auth.Config("http://127.0.0.1:8787", "123", "test", (1,)))
+
+
+async def begin(client, path="/connexion"):
+    response = await client.get(path, allow_redirects=False)
+    assert response.status == 302
+    args = parse_qs(urlsplit(response.headers["Location"]).query)
+    assert args["scope"] == ["identify"]
+    assert args["redirect_uri"] == ["http://127.0.0.1:8787/connexion/discord"]
+    return args["state"][0]
+
+
+async def login(client, uid, path="/connexion"):
+    state = await begin(client, path)
+    result = await client.get(f"/connexion/discord?code={uid}&state={state}", allow_redirects=False)
+    assert result.status == 303
+    return result.headers["Location"]
+
+
+async def page(client, path):
+    response = await client.get(path)
+    body = await response.text()
+    assert response.status == 200, (path, body[:1000])
+    assert "no-store" in response.headers["Cache-Control"]
+    assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
+    return body
+
+
+def csrf(html):
+    return re.search(r'name="csrf" value="([^"]+)"', html)[1]
+
+
+def test_settings_and_expiry(monkeypatch):
+    monkeypatch.setenv("FANTASY_WEB_URL", "http://unsafe.example.com")
+    with pytest.raises(ValueError):
+        auth.Config.from_env()
+    monkeypatch.setenv("FANTASY_WEB_URL", "https://fantasy.example.org/")
+    monkeypatch.setenv("FANTASY_WEB_GUILDS", "1, 2")
+    monkeypatch.setenv("FANTASY_WEB_CLIENT_ID", "123")
+    monkeypatch.setenv("FANTASY_WEB_CLIENT_SECRET", "test")
+    assert auth.Config.from_env().guilds == (1, 2)
+    store = auth.Store(0)
+    assert store.get(store.add("session")) is None
+
+
+def test_site_never_shares_streamlit_or_an_occupied_port(monkeypatch):
+    monkeypatch.delenv("FANTASY_WEB_PORT", raising=False)
+    monkeypatch.setenv("STREAMLIT_SERVER_PORT", "8501")
+    assert listen_port() == 8787
+    monkeypatch.setenv("FANTASY_WEB_PORT", "8501")
+    with pytest.raises(ValueError, match="Dashboard SW"):
+        listen_port()
+    monkeypatch.setattr(database, "prepare_season", lambda: None)
+    monkeypatch.setattr(auth.Config, "from_env", lambda: auth.Config("https://example.org", "1", "test", (1,)))
+
+    async def scenario():
+        with socket.socket() as other:
+            other.bind(("127.0.0.1", 0))
+            other.listen()
+            port = other.getsockname()[1]
+            monkeypatch.setenv("FANTASY_WEB_PORT", str(port))
+            with pytest.raises(RuntimeError, match=f"127.0.0.1:{port}"):
+                await start(None)
+            assert other.getsockname()[1] == port
+        runner = await start(None)
+        try:
+            assert runner.addresses == [("127.0.0.1", port)]
+        finally:
+            await runner.cleanup()
+
+    asyncio.run(scenario())
+
+
+def test_sign_in_and_demo(monkeypatch):
+    async def scenario():
+        async with TestClient(TestServer(site(monkeypatch))) as client:
+            assert "Connexion avec Discord" in await page(client, "/ligues/1/draft")
+            assert "Ligue Horizon" in await page(client, "/demo?managers=8&journees=5")
+            for kind in ("resultats", "equipe"):
+                image = await client.get("/demo?carte=" + kind)
+                assert image.content_type == "image/png" and (await image.read()).startswith(b"\x89PNG")
+            assert (await client.get("/demo?managers=99")).status == 400
+            state = await begin(client)
+            assert (await client.get("/connexion/discord?code=7&state=invalide")).status == 403
+            assert (await client.get(f"/connexion/discord?code=7&state={state}")).status == 403
+            state = await begin(client)
+            assert (await client.get(f"/connexion/discord?code=42&state={state}")).status == 403
+            assert await login(client, 7, "/connexion?ligue=1&vue=draft") == "/ligues/1/draft"
+            assert (await client.post("/", data={"guild": "1", "action": "creer"})).status == 403
+            assert (await client.post("/deconnexion", data={"csrf": "fausse"})).status == 403
+
+    asyncio.run(scenario())
+
+
+@postgres
+def test_private_league_access_and_forms(monkeypatch, engine):
+    async def scenario():
+        app = site(monkeypatch)
+        async with TestClient(TestServer(app)) as client:
+            await login(client, 7)
+            token = csrf(await page(client, "/"))
+            fields = dict(csrf=token, action="creer", guild="1", name="<script>Test</script>",
+                          private="on", owner_discord_id="8")
+            assert (await client.post("/", data=fields, headers={"Origin": "https://autre.example"})).status == 403
+            assert (await client.post("/", data=dict(fields, guild="2"))).status == 403
+            result = await client.post("/", data=fields)
+            html = await result.text()
+            assert result.status == 200 and "&lt;script&gt;" in html and "<script>Test" not in html
+            code = re.search("code privé · ([A-Za-z0-9_-]+)", html)[1]
+            assert code not in await page(client, "/ligues/1/draft")
+            assert service.get_league(league_id=1, guild_id=1).owner_discord_id == 7
+            assert "#annonces" in await page(client, "/ligues/1/gestion")
+            assert (await client.post("/ligues/1/gestion", data=dict(
+                csrf=token, action="salon", channel="999"
+            ))).status == 403
+            await login(client, 8)
+            home = await page(client, "/")
+            assert "&lt;script&gt;" not in home
+            assert (await client.get("/ligues/1/draft")).status == 400
+            join = dict(action="rejoindre", guild="1", league_id="1")
+            assert (await client.post("/", data=dict(join, csrf=token))).status == 403
+            join.update(csrf=csrf(home))
+            assert (await client.post("/", data=join)).status == 400
+            assert (await client.post("/", data=dict(join, code=code))).status == 200
+            assert "Atlas" in await page(client, "/ligues/1/draft")
+            result = await client.post("/ligues/1/gestion", data=dict(csrf=join["csrf"], action="public", confirm="on"))
+            assert "Opération refusée" in await result.text()
+            await client.post("/deconnexion", data={"csrf": join["csrf"]})
+            assert "Connexion avec Discord" in await page(client, "/")
+
+    asyncio.run(scenario())
+
+
+@postgres
+def test_web_draft_through_http(monkeypatch, league):
+    service.join_league(**league, discord_user_id=8)
+    path = f"/ligues/{league['league_id']}/draft"
+
+    async def scenario():
+        async with TestClient(TestServer(site(monkeypatch))) as client:
+            await login(client, 7)
+            body = await page(client, path)
+            assert "Suivant" in body
+            assert "Précédent" in await page(client, path + "?page=2")
+            token = csrf(body)
+            scheduled = dict(csrf=token, action="programmer", platform="web", date="2090-01-12T18:00")
+            assert "12/01/2090" in await (await client.post(path, data=scheduled)).text()
+            resp = await client.post(path, data=dict(csrf=token, action="lancer", platform="web"))
+            assert "Draft web" in await resp.text()
+            board = service.get_draft_board(**league)
+            await login(client, board.next_manager.discord_user_id)
+            page_before = await page(client, path + "?q=TOP")
+            assert 'value="choisir"' in page_before
+            pick = dict(csrf=csrf(page_before), action="choisir", name="LEC0TOP", kind="player",
+                        draft_id=str(board.draft_id), pick="1")
+            assert "rejoint ton équipe" in await (await client.post(path, data=pick)).text()
+            assert "Opération refusée" in await (await client.post(path, data=pick)).text()
+            assert service.get_draft_board(**league).completed_picks == 1
+
+    asyncio.run(scenario())
+
+
+@postgres
+def test_web_and_discord_live_league(monkeypatch, drafted):
+    keys = drafted[0]
+    base = f"/ligues/{keys['league_id']}/"
+    guild = Guild()
+    monkeypatch.setenv("FANTASY_WEB_URL", "https://fantasy.example.org")
+    monkeypatch.setenv("FANTASY_WEB_GUILDS", "2")
+
+    async def scenario():
+        async with TestClient(TestServer(site(monkeypatch, guild))) as client:
+            await login(client, 7)
+            token = csrf(await page(client, base + "equipe"))
+            for view in ("equipe?manager=8", "echanges", "marche", "calendrier?semaine=0",
+                         "classement", "draft", "gestion", "joueurs?nom=LFL0TOP&comparer=LFL1TOP"):
+                assert "Atlas" in await page(client, base + view)
+            for view in views.REPORTS:
+                await page(client, base + "bilan?vue=" + view)
+            assert (await client.get(base + "carte")).content_type == "image/png"
+            offer = dict(csrf=token, recipient="8", offered="LFL0TOP", requested="LFL1TOP")
+            result = await client.post(base + "echanges", data=dict(offer, action="simuler"))
+            assert "Simulation privée" in await result.text()
+            assert not trades.list_trades(**keys, discord_user_id=7)
+            result = await client.post(base + "echanges", data=dict(offer, action="proposer"))
+            assert "Atlas propose LFL0TOP" in await result.text()
+            row, = trades.list_trades(**keys, discord_user_id=8)
+            notice, = events.take_notices()
+            assert notice.private_user == 8 and "fantasy.example.org" not in notice.body
+            attempt = dict(csrf=token, action="accepted", trade_id=str(row.id), discord_user_id="8")
+            assert "Opération refusée" in await (await client.post(base + "echanges", data=attempt)).text()
+            trades.resolve(**keys, discord_user_id=8, action="accepted", trade_id=row.id)
+            assert "LFL1TOP" in await page(client, base + "equipe")
+            guild.members.pop(8)
+            transfer = dict(csrf=token, action="transferer", target="8", confirm="on")
+            assert (await client.post(base + "gestion", data=transfer)).status == 403
+            guild.members.pop(7)
+            assert (await client.get(base + "equipe")).status == 403
+
+    asyncio.run(scenario())

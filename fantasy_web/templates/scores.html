@@ -1,0 +1,33 @@
+<div class="grid">
+ <div class="stack">
+  <section class="panel">
+   <div class="row"><h2>Points Fantasy</h2><small>{{ "Somme" if board.scoring=="classic_sum" else "Moyenne par poste" }}</small></div>
+   {% set ranking=namespace(rank=0,last=none) %}
+   {% for u,score in board.totals %}
+     {% if ranking.last!=score %}{% set ranking.rank=loop.index %}{% endif %}{% set ranking.last=score %}
+     <div class="line athlete {{ 'mine' if user==u }}"><span class="rank">{{ ranking.rank }}</span>
+       <strong class="grow">{{ names.get(u,"Manager") }}</strong><b>{{ "%.2f"|format(score) }} pts</b></div>
+   {% endfor %}
+   {% if board.rounds|rejectattr("0.closed")|list %}<p>Classement provisoire. Des journées sont encore ouvertes.</p>{% endif %}
+  </section>
+  <section class="panel">
+   <h2>Duels validés</h2>
+   <table><thead><tr><th>Manager</th><th>V</th><th>N</th><th>D</th><th>Pts</th></tr></thead>
+   <tbody>{% for u,s in board.table %}<tr><td>{{ names.get(u,"Manager") }}</td><td>{{ s[1] }}</td><td>{{ s[2] }}</td><td>{{ s[3] }}</td><td>{{ s[0] }}</td></tr>{% endfor %}</tbody></table>
+  </section>
+ </div>
+ <aside class="stack">
+ {% if day and board.rounds %}
+  {% set w,pairs=board.rounds[day-1] %}
+  <section class="panel feature"><span class="kicker">{% if league %}{{ "Validée" if w.closed else "Provisoire" }} · {{ w.games }} manche(s){% else %}Duels simulés{% endif %}</span><h2>Journée {{ day }}</h2>
+  {% for pair in pairs %}<div class="entry">
+    {% for u,score in pair %}<div class="row"><strong>{{ names.get(u,"Manager") }}</strong><b>{{ "%.2f"|format(score) }}</b></div>{% endfor %}
+    {% if pair|length==1 %}<small>Exempt</small>{% endif %}
+  </div>{% endfor %}</section>
+  {% if board.breakdowns and board.breakdowns[day-1] %}
+  <section class="panel"><h2>Mes points</h2>
+  {% for slot,details in board.breakdowns[day-1].items() %}<div class="line"><span>{{ slot }}</span><small>{{ details[0] }} manche(s)</small><b>{{ "%.2f"|format(details[1]) }}</b></div>{% endfor %}
+  </section>{% endif %}
+ {% else %}<section class="panel"><h2>Première journée</h2><p>Aucune journée comptabilisée pour le moment.</p></section>{% endif %}
+ </aside>
+</div>

@@ -1,0 +1,43 @@
+{% extends 'base.html' %}
+{% block content %}
+{% set own = target==user %}
+<div class="metrics">
+ <div><span class="kicker">Classement</span><h2>#{{ rank }} <small>/ {{ rank_count }}</small></h2></div>
+ <div><span class="kicker">Points Fantasy</span><h2>{{ "%.2f"|format(points) }}</h2></div>
+ <div><span class="kicker">Adversaire · J{{ day }}</span><h2>{% if rival %}<a href="?manager={{ rival }}">{{ names[rival] }} ↗</a>{% else %}Exempt{% endif %}</h2></div>
+ <div><span class="kicker">{{ "Réouverture" if cal.locked else "Verrouillage" }}</span><h2 class="date">{{ (cal.end if cal.locked else cal.deadline)|date(true) }}</h2></div>
+</div>
+{% if alerts %}<div class="alert warn">{{ alerts|join(" · ") }}</div>{% endif %}
+<div class="grid">
+ <section class="panel">
+  <div class="row"><h2>{{ "Mes titulaires" if own else names[target] }}</h2>
+   <form class="actions"><select name="manager" aria-label="Effectif du manager">{% for u,n in names.items() %}<option value="{{ u }}" {{ "selected" if target==u }}>{{ n }}</option>{% endfor %}</select>
+   <button class="ghost">Voir</button></form>
+  </div>
+  {% for e in entries if e.slot.value!="BENCH" %}
+    <div class="line athlete"><span class="role">{{ e.slot.value if e.player else "ÉQUIPE" }}</span>
+      {% if e.player %}<a class="grow" href="{{ base }}joueurs?nom={{ e.player.handle|urlencode }}">{{ e.player.handle }}</a>
+      {% else %}<strong class="grow">{{ e.team.name }}</strong>{% endif %}
+      {{ tag((e.player or e.team).competition.value) }}
+    </div>
+  {% endfor %}
+  {% if own %}<div class="actions"><a href="{{ base }}carte" download>Carte PNG ↓</a><a href="{{ base }}bilan?vue=assistant">Composition suggérée →</a></div>
+  {% else %}<div class="actions"><a class="btn" href="{{ base }}echanges?recipient={{ target }}">Proposer un échange</a><a href="{{ base }}equipe">Mon équipe</a></div>{% endif %}
+ </section>
+ <aside class="stack">
+  <section class="panel"><h2>Banc</h2>
+   {% for e in entries if e.slot.value=="BENCH" %}
+    <div class="line"><div class="grow"><strong>{{ e.player.handle }}</strong><small>{{ e.player.role.value }} · {{ e.player.competition.value }}</small></div>
+    {% if e.player.player_id in lineup.unavailable %}<small>Indisponible</small>
+    {% elif own and cal.locked %}{{ post("plan","Planifier",e.player.handle,"player","ghost") }}
+    {% elif own and lineup.eligible and not cal.stale and cal.matches %}{{ post("remplacer","Titulariser",e.player.handle,"player","ghost") }}{% endif %}
+    </div>
+   {% endfor %}
+   {% if cal.locked %}<p>La composition est verrouillée. Prépare la prochaine semaine.</p>
+   {% elif not lineup.eligible or cal.stale or not cal.matches %}<p>Les remplacements attendent une journée ouverte avec des horaires confirmés.</p>{% endif %}
+  </section>
+  {% if plan %}<section class="panel">{{ report_text(plan) }}{{ post("effacer","Effacer le plan","","","ghost") }}</section>{% endif %}
+  <a class="panel feature row" href="{{ base }}marche"><h3>Marché des agents libres</h3>↗</a>
+ </aside>
+</div>
+{% endblock %}

@@ -1,0 +1,18 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="grid">
+ <section class="panel"><h2>Fiches et comparaison</h2>
+  <form class="actions"><input name="nom" required placeholder="Premier pseudo" aria-label="Premier pseudo" value="{{ query.get('nom','') }}">
+   <input name="comparer" placeholder="Second pseudo" aria-label="Second pseudo" value="{{ query.get('comparer','') }}"><button>Analyser</button>
+  </form>
+  {% if profile %}{{ report_text(profile) }}{% else %}<p>Sélectionne un joueur pour consulter sa moyenne, ses cinq dernières manches et ses prochains matchs.</p>{% endif %}
+ </section>
+ <section class="panel"><h2>Rechercher</h2>
+  <form class="actions">{% if query.get('nom') %}{{ hidden("nom",query.nom) }}{% endif %}
+    <input name="q" placeholder="Pseudo" aria-label="Recherche" value="{{ query.get('q','') }}"><button class="ghost">Filtrer</button>
+  </form>
+  {% for n in choices %}<div class="line"><a href="?nom={{ n|urlencode }}">{{ n }}</a>
+  {% if query.get("nom") and query.nom!=n %}<a class="quiet" href="?nom={{ query.nom|urlencode }}&amp;comparer={{ n|urlencode }}">Comparer</a>{% endif %}</div>{% else %}<p>Aucun joueur trouvé.</p>{% endfor %}
+ </section>
+</div>
+{% endblock %}

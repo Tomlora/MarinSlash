@@ -29,6 +29,7 @@ from fonctions.fantasy.service import (
     available_assets,
     list_leagues,
     create_league,
+    draft_destination,
     get_draft_board,
     get_league,
     join_league,
@@ -1202,6 +1203,12 @@ class FantasyLoL(Extension):
             return await self._error(ctx, exc)
 
         if board.draft_id is None:
+            if board.league.draft_at:
+                return await ctx.send(
+                    f"Draft de **{board.league.name}** prévue <t:{int(board.league.draft_at.timestamp())}:f> "
+                    f"{draft_destination(board.league.draft_platform, league_id)}.",
+                    ephemeral=True,
+                )
             return await ctx.send(
                 f"Le draft de **{board.league.name}** n'a pas encore commencé.",
                 ephemeral=True,
@@ -1229,6 +1236,7 @@ class FantasyLoL(Extension):
         )
         message = (
             f"🐍 **{board.league.name} — Draft**\n"
+            f"Choix {draft_destination(board.league.draft_platform, league_id)}\n"
             f"Picks : **{board.completed_picks}/{board.total_picks}**\n\n"
             + "\n".join(manager_lines)
             + next_line

@@ -20,6 +20,7 @@ from .service import (
     _manager_rows,
     _resolve_player,
     _resolve_team,
+    draft_destination,
     member_id,
     start_draft,
 )
@@ -27,7 +28,7 @@ from .service import (
 LOGGER = logging.getLogger(__name__)
 
 
-def schedule(*, league_id, guild_id, discord_user_id, date, seconds=120, channel=None):
+def schedule(*, league_id, guild_id, discord_user_id, date, seconds=120, channel=None, platform="discord"):
     at = None
     if date.casefold() != "annuler":
         try:
@@ -37,6 +38,9 @@ def schedule(*, league_id, guild_id, discord_user_id, date, seconds=120, channel
         if local.utcoffset() != local.replace(fold=1).utcoffset():
             raise FantasyServiceError("Heure ambiguë ou inexistante au changement d’heure.")
         at = local.astimezone(timezone.utc)
+    else:
+        platform, seconds = "discord", 120
+    destination = draft_destination(platform, league_id)
     with transaction() as conn:
         league = owner(conn, league_id, guild_id, discord_user_id)
         if league.status != "registration":
@@ -46,9 +50,9 @@ def schedule(*, league_id, guild_id, discord_user_id, date, seconds=120, channel
             raise FantasyServiceError("Choisis un horaire futur et un délai entre 30 et 1 800 secondes.")
         season = _current_season_row(conn, league_id)
         conn.execute(
-            text("""UPDATE fantasy.league SET draft_at=:at,draft_seconds=:delay,
+            text("""UPDATE fantasy.league SET draft_at=:at,draft_seconds=:delay,draft_platform=:platform,
             channel_id=CASE WHEN announcements_enabled THEN coalesce(channel_id,CASE WHEN invite_digest IS NULL THEN CAST(:channel AS bigint) END) END WHERE id=:id"""),
-            dict(at=at, delay=seconds, id=league_id, channel=channel),
+            dict(at=at, delay=seconds, id=league_id, channel=channel, platform=platform),
         )
         conn.execute(
             text("""DELETE FROM fantasy.notice WHERE season_id=:s AND event_key LIKE 'invite:%'
@@ -56,22 +60,29 @@ def schedule(*, league_id, guild_id, discord_user_id, date, seconds=120, channel
             dict(s=season.id),
         )
         league = _league_row(conn, league_id, guild_id)
-        body = f"Draft prévue {stamp(at)} · {seconds} s par choix." if at else "Programmation retirée."
+        body = (
+            f"Draft prévue {stamp(at)} {destination} · {seconds} s par choix."
+            if at else "Programmation retirée."
+        )
         announce(conn, league, season, f"invite:{now.timestamp()}", body, at or now + timedelta(days=1))
         if at:
             for manager in _manager_rows(conn, league_id):
-                invite(conn, league, season, manager.discord_user_id)
+                invite(conn, league, season, manager.discord_user_id, issued_at=now)
         return body
 
 
-def invite(conn, league, season, user):
+def invite(conn, league, season, user, *, issued_at=None):
     if league.draft_at:
+        destination = draft_destination(league.draft_platform, league.id)
+        # Une nouvelle invitation reste nécessaire si seule l’interface a changé.
+        key_time = issued_at or league.draft_at
         announce(
             conn,
             league,
             season,
-            f"invite:{league.draft_at.timestamp()}:{user}",
-            f"🐍 **{league.name}** · draft {stamp(league.draft_at)}. Prépare tes choix avec `/fantasy club favoris`.",
+            f"invite:{key_time.timestamp()}:{user}",
+            f"🐍 **{league.name}** · draft {stamp(league.draft_at)} {destination}. "
+            "Prépare tes choix avec `/fantasy club favoris`.",
             league.draft_at,
             user,
         )
@@ -138,7 +149,7 @@ def preference(*, league_id, guild_id, discord_user_id, action="liste", name=Non
 def launch_due():
     with transaction() as conn:
         due = conn.execute(
-            text("""SELECT id,guild_id,owner_discord_id,draft_seconds,draft_at FROM fantasy.league
+            text("""SELECT id,guild_id,owner_discord_id,draft_at FROM fantasy.league
             WHERE status='registration' AND draft_at<=clock_timestamp()""")
         ).all()
     for row in due:
@@ -147,16 +158,23 @@ def launch_due():
                 league_id=row.id,
                 guild_id=row.guild_id,
                 requester_discord_id=row.owner_discord_id,
-                seconds=row.draft_seconds,
                 scheduled=row.draft_at,
             )
         except FantasyServiceError as exc:
             with transaction() as conn:
                 league = _league_row(conn, row.id, row.guild_id, for_update=True)
-                if league.draft_at != row.draft_at or league.status != "registration":
+                if (
+                    league.draft_at != row.draft_at
+                    or league.owner_discord_id != row.owner_discord_id
+                    or league.status != "registration"
+                ):
                     continue
                 season = _current_season_row(conn, row.id)
-                conn.execute(text("UPDATE fantasy.league SET draft_at=NULL WHERE id=:id"), dict(id=row.id))
+                conn.execute(
+                    text("""UPDATE fantasy.league SET draft_at=NULL,draft_platform='discord',draft_seconds=120
+                            WHERE id=:id"""),
+                    dict(id=row.id),
+                )
                 announce(
                     conn,
                     league,

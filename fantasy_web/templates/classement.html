@@ -1,0 +1,15 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="row heading">
+ <h2>Classement général</h2>
+ {% if board.rounds %}<form class="actions"><select name="journee" aria-label="Journée">
+  {% for w,d in board.rounds %}<option value="{{ loop.index }}" {{ "selected" if loop.index==day }}>Journée {{ loop.index }} · {{ (w.starts_at|date)[:10] }}</option>{% endfor %}
+  </select><button class="ghost">Afficher</button></form>{% endif %}
+</div>
+{% include "scores.html" %}
+{% if day and member %}
+<div class="actions"><a href="{{ base }}carte?carte=resultats&amp;journee={{ day }}" download>Résultats PNG ↓</a>
+<a href="{{ base }}carte?journee={{ day }}" download>Mon équipe PNG ↓</a>
+<a href="{{ base }}bilan?vue=direct&amp;journee={{ day }}">Détail en direct →</a></div>
+{% endif %}
+{% endblock %}

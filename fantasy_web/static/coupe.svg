@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" fill="none">
+<defs>
+ <linearGradient id="glass" x2=".95" y2="1"><stop stop-color="#f8ffff"/><stop offset=".45" stop-color="#66f3ce"/><stop offset="1" stop-color="#208684"/></linearGradient>
+ <linearGradient id="iris" x2=".45" y2="1"><stop stop-color="#d8cbff"/><stop offset=".63" stop-color="#887dda"/><stop offset="1" stop-color="#51429d"/></linearGradient>
+ <linearGradient id="dark" x2="1" y2=".6"><stop stop-color="#5a508b"/><stop offset=".6" stop-color="#312f64"/><stop offset="1" stop-color="#141832"/></linearGradient>
+ <pattern id="grid" width="36" height="36" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><path d="M0 36V0h36" stroke="#958cff" opacity=".23"/></pattern>
+ <path id="wing" d="M189 151H70l54 105 93 45-16-29-58-34-31-60h78Z"/>
+ <path id="spark" d="M0-12 3-3 12 0 3 3 0 12-3 3-12 0-3-3Z"/>
+</defs>
+<circle cx="250" cy="250" r="205" fill="url(#grid)" stroke="#514d83"/>
+<circle cx="250" cy="250" r="173" stroke="#696195" stroke-dasharray="2 7"/>
+<path d="M42 300a215 215 0 0 0 156 158M307 42a215 215 0 0 1 151 158" stroke="#86fae2" stroke-width="2"/>
+<path d="M25 350 355 20M145 480 475 150" stroke="#948aff" opacity=".4"/>
+<ellipse cx="250" cy="408" rx="125" ry="13" fill="#12172e" opacity=".5"/>
+<g fill="url(#iris)"><use href="#wing"/><use href="#wing" transform="translate(500) scale(-1 1)"/></g>
+<path d="M216 276 231 349 183 378H317L269 349 284 276Z" fill="url(#glass)"/>
+<path d="M250 290V377L317 378 269 349 284 276Z" fill="#20726f"/>
+<path d="M170 378H330L341 402H159Z" fill="url(#iris)"/>
+<path d="M159 402H341L330 387H170Z" fill="url(#dark)"/>
+<path d="M143 116H357L321 253 250 319 179 253Z" fill="url(#glass)"/>
+<path d="M250 319 321 253 357 116H318L300 233Z" fill="#248c87"/>
+<path d="M143 116H189L200 233 250 319 179 253Z" fill="#cefff4" opacity=".66"/>
+<path d="M142 116H358L353 135H147Z" fill="#b5ffee"/>
+<path d="M250 148 311 211 250 278 189 211Z" fill="url(#dark)" stroke="#e2fff7" stroke-width="3"/>
+<path d="M250 171 260 201 288 211 260 221 250 251 240 221 212 211 240 201Z" fill="#8dffe4"/>
+<path d="M250 171V211H288L260 201ZM250 251V211H212L240 221Z" fill="#ffffff"/>
+<g fill="#a3ffe6"><use href="#spark" x="125" y="95"/><use href="#spark" x="380" y="307"/><use href="#spark" x="88" y="304"/></g>
+<g fill="#e1dcff"><use href="#spark" x="387" y="116"/><use href="#spark" x="130" y="360"/><use href="#spark" transform="translate(250 76) scale(1.7)"/></g>
+</svg>

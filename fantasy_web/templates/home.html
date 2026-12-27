@@ -1,0 +1,55 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="row heading">
+  <div><div class="kicker">Saison 2027</div><h1>Mes ligues</h1></div>
+  {% if guilds|length > 1 %}<form class="actions"><select name="serveur" aria-label="Serveur Discord">
+    {% for g in guilds %}<option value="{{ g.id }}" {{ 'selected' if g.id == guild.id }}>{{ g.name }}</option>{% endfor %}
+  </select><button class="ghost">Changer</button></form>{% endif %}
+</div>
+<div class="grid">
+  <div class="stack">
+    {% for l in leagues if l.mine %}
+      <a class="panel feature row" href="/ligues/{{ l.id }}/{{ 'equipe' if l.status=='active' else 'classement' if l.status=='finished' else 'draft' }}">
+        <div><span class="kicker">{{ statuses[l.status] }} · Nº {{ l.id }}</span><h2>{{ l.name }}</h2>
+          <p>{{ l.managers }}/{{ l.max_managers }} managers · {{ 'Privée' if l.private else 'Publique' }}</p>
+        </div><span class="big">↗</span>
+      </a>
+    {% else %}
+    <section class="panel feature row"><div><h2>Ta première ligue</h2><p>Rejoins tes amis avec leur numéro de ligue ou crée la tienne pour 2 à 8 managers.</p>
+      <a href="/demo">Découvrir le jeu →</a></div><img src="/static/coupe.svg" alt="" width="138" height="138"></section>
+    {% endfor %}
+    <section class="panel"><h2>Inscriptions ouvertes</h2>
+    {% for l in leagues if not l.mine and l.managers < l.max_managers %}
+      <div class="line"><strong>{{ l.name }}</strong><span>{{ l.managers }}/{{ l.max_managers }}</span>
+        <form method="post">{{ csrf() }}{{ hidden("guild",guild.id) }}{{ hidden("league_id",l.id) }}
+          <button name="action" value="rejoindre" class="ghost">Rejoindre</button>
+        </form></div>
+    {% else %}<p>Aucune autre ligue publique ouverte.</p>{% endfor %}</section>
+    <section class="panel"><h2>Prochaine échéance</h2>
+      <h3>{{ (cal.next_lock if cal.locked else cal.deadline or cal.next_lock)|date }}</h3>
+      <div class="actions">{% for c in ["LFL","LEC","LCS"] %}{{ tag(c) }} {{ cal.pool.get(c,0) }} équipes {% endfor %}</div>
+      {% if cal.missing %}<p>Horaires en attente pour {{ cal.missing|join(", ") }}.</p>{% endif %}
+    </section>
+  </div>
+  <aside class="stack">
+    <section class="panel"><h2>Rejoindre une ligue</h2>
+      <form method="post">{{ csrf() }}{{ hidden("guild",guild.id) }}
+        <label>Numéro de ligue<input name="league_id" type="number" min="1" required></label>
+        <label>Code privé, si nécessaire<input name="code" maxlength="100" autocomplete="off"></label>
+        <button name="action" value="rejoindre">Rejoindre</button>
+      </form>
+    </section>
+    <details class="panel" {{ 'open' if not leagues }}><summary>Créer une ligue</summary>
+      <form method="post">{{ csrf() }}{{ hidden("guild",guild.id) }}
+        <label>Nom de la ligue<input required name="name" maxlength="80"></label>
+        <label>Saison<input name="season" maxlength="80" value="Saison 2027"></label>
+        <label>Places<input type="number" name="count" value="8" min="2" max="8"></label>
+        <label>Calcul des points<select name="mode"><option value="classic_sum">Classique · somme</option><option value="normalized">Normalisé · moyenne par poste</option></select></label>
+        <label class="check"><input type="checkbox" name="private"> Accès par code privé</label>
+        <button name="action" value="creer">Créer ma ligue</button>
+      </form>
+    </details>
+    <a href="/demo">Simuler une saison →</a>
+  </aside>
+</div>
+{% endblock %}

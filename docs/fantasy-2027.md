@@ -1,5 +1,7 @@
 # Fantasy LoL 2027
 
+Tu peux aussi [jouer sur le site Fantasy](fantasy-web.md) avec ton compte Discord. Les deux interfaces partagent les mêmes ligues, scores, offres et effectifs. La draft initiale se joue sur une seule interface pour tout le groupe. Une draft lancée ou programmée depuis Discord reste sur Discord. Sur le site, le propriétaire choisit le lieu des sélections.
+
 ## Jouer dans Discord
 
 1. Consulte `/fantasy status` pour voir les effectifs disponibles et la prochaine échéance. Utilise `/fantasy ligues` pour retrouver tes ligues et les inscriptions ouvertes sur le serveur.
@@ -139,6 +141,7 @@ Le bot utilise la connexion PostgreSQL `API_SQL`. Sur une **base vide uniquement
 3. [Extension de ligue](../fonctions/fantasy/club.sql)
 4. [Reprise des anciennes drafts](../fonctions/fantasy/draft_history.sql) · version 3 de `fantasy.operation_version`
 5. [Suivi des envois Discord](../fonctions/fantasy/delivery.sql) · version 4 de `fantasy.operation_version`
+6. [Interface de la draft](../fonctions/fantasy/draft_platform.sql) · version 5. Les drafts existantes restent sur Discord et la migration ne modifie aucun choix.
 
 La version 3 complète les postes et championnats manquants sans écraser les choix déjà renseignés. Elle privilégie le poste d’origine du titulaire et utilise le poste connu du joueur pour un remplaçant sans poste enregistré. Pour retrouver le championnat, elle consulte l’historique des équipes à la date du choix. Si cette date manque, elle utilise la première composition issue de la draft ou, à défaut, le début de la draft. Si le championnat reste introuvable au calcul des scores, le bot indique le joueur dont il faut vérifier l’historique.
 
@@ -173,4 +176,4 @@ L’import conserve l’auteur et le motif. Une même série et un même numéro
 
 ## Tests
 
-`python -m pytest -q tests/test_fantasy.py tests/test_fantasy_postgres.py tests/test_fantasy_recovery.py` lance les tests, y compris les scénarios de reprise du calendrier et des résultats. Les tests d’intégration nécessitent `FANTASY_TEST_DATABASE_URL` vers une base dédiée nommée `fantasy_test` sans schéma `fantasy`. Ils créent puis suppriment uniquement leur schéma de test. Le workflow GitHub Actions fournit PostgreSQL 16 sans connexion au bot ni à Leaguepedia.
+`python -m pytest -q tests -k fantasy` permet de sélectionner les tests Fantasy. Les tests d’intégration nécessitent `FANTASY_TEST_DATABASE_URL` vers une base dédiée nommée `fantasy_test` sans schéma `fantasy`. Ils créent puis suppriment uniquement leur schéma de test. Le workflow GitHub Actions fournit PostgreSQL 16 sans connexion au bot ni à Leaguepedia.
