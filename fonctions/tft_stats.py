@@ -20,9 +20,29 @@ def game_datetime(milliseconds):
 
 def label(value):
     """Libellé de secours pour les identifiants Riot des unités, objets, traits et augments."""
+    value = str(value).rsplit("/", 1)[-1]
+    if value.upper().startswith("DA_"):
+        # Exemples Riot : DA_19_Ahri, DA_Mosher19, DA_Jazz19_DigOnThis.
+        value = re.sub(r"^DA_(?:\d+_)?", "", value, flags=re.I)
+        value = re.sub(r"(?<=[a-zA-Z])\d{2}(?=_|$)", "", value)
     name = re.sub(r"^(?:TFTSet|TFT|Set)\d*[_-](?:(?:Item|Augment|Artifact|OrnnItem)_)?",
                   "", str(value), flags=re.I)
     return " ".join(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name.replace("_", " ")).split())
+
+
+def player_damage(participant, participants):
+    """Un zéro isolé est possible. Des zéros pour tout le salon ne sont pas exploitables."""
+    def damage(p):
+        value = p.get("total_damage_to_players")
+        if value is None:
+            value = p.get("totalDamageToPlayers")
+        if type(value) is int and value >= 0:
+            return value
+
+    value = damage(participant)
+    if value == 0 and not any(damage(p) for p in participants):
+        return None
+    return value
 
 
 def history(engine, player, set_id, mode):
