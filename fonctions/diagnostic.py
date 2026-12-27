@@ -91,7 +91,7 @@ class Report:
         if self.issues:
             parts.extend(["**À vérifier**", *sorted(self.issues)])
         else:
-            parts.append("Aucun incident détecté.")
+            parts.append("Aucun seuil d’alerte atteint.")
         parts.append(f"Alertes dans <#{self.monitor.channel_id}>" if self.monitor else "Alertes désactivées.")
         return "\n".join(parts)[:1990]
 
@@ -105,16 +105,6 @@ class Report:
         if resolved := previous - self.issues:
             parts.extend(["**✅ Incidents résolus**", *sorted(resolved)])
         return "\n".join(parts)[:1900] + "\nDétails avec `/diagnostic`."
-
-
-ERRORS = {
-    "key": "clé Riot refusée ou expirée",
-    "permission": "accès au salon refusé",
-    "rate": "quota Riot atteint",
-    "discord": "envoi Discord en échec",
-    "riot": "API Riot indisponible",
-    "db": "écriture PostgreSQL en échec",
-}
 
 
 def _game(report, label, key, rows, pending_accounts, remaining):
@@ -132,6 +122,10 @@ def _game(report, label, key, rows, pending_accounts, remaining):
         f"**{label}** · comptes suivis {len(rows)} dont {failed} en échec · contrôle {stamp(checked)} · succès {stamp(success)}"
         f"\nRécaps en attente {waiting} dont {broken} en erreur · parties à récupérer {backlog}"
     )
+    if limited := [r for r in rows if r.error == "rate"]:
+        retry = min((r.retry_at for r in limited if r.retry_at), default=None)
+        resume = f"reprise possible {stamp(retry)}" if retry and retry > report.now else "reprise au prochain passage"
+        report.lines.append(f"Quota Riot (HTTP 429) · {len(limited)} compte{'s' if len(limited) > 1 else ''} · {resume}")
     has_key = bool(os.getenv(key, "").strip())
     if not has_key:
         report.issues.add(f"{label} · clé Riot absente")
@@ -141,7 +135,7 @@ def _game(report, label, key, rows, pending_accounts, remaining):
         report.issues.add(f"{label} · au moins 20 parties à récupérer")
     for row in rows:
         if row.error and (has_key or row.error != "key"):
-            reason = ERRORS.get(row.error, "synchronisation en échec")
+            reason = reliability.ERRORS.get(row.error, "synchronisation en échec")
             if row.error in ("key", "permission") or report.silent(row.failing_since, 15):
                 report.issues.add(f"{label} · {reason}")
         if pending(row) and report.silent(row.pending_since, 15):

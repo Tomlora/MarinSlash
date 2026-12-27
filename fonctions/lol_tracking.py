@@ -38,7 +38,7 @@ class Batch:
             SELECT true FROM marin_sync WHERE guild_id=:guild AND source='lol'
               AND account_id=:account AND token=:token FOR UPDATE
         """), self.params):
-            raise Incident("other")
+            raise Incident("other", operation="contrôle repris par une autre tâche")
         row = conn.execute(text("""
             SELECT t.banned FROM tracker t JOIN channels_module m ON t.server_id=m.server_id
              WHERE t.id_compte=:account AND t.server_id=:guild AND t.puuid=:puuid
@@ -46,7 +46,7 @@ class Batch:
              FOR UPDATE OF t
         """), self.params).first()
         if row is None:
-            raise Incident("other")
+            raise Incident("other", operation="inscription ou dernière partie modifiée")
         return row.banned
 
     def load(self):
@@ -138,7 +138,7 @@ async def sync(engine, player, fetch_page, account, render, send):
             if not games:
                 return
             if any(not re.fullmatch(r"EUW1_[0-9]+", game) for game in games):
-                raise Incident("riot")
+                raise Incident("riot", operation="identifiant de partie invalide")
             await asyncio.to_thread(batch.start, games)
             processed, payload, image = 0, None, None
 
@@ -146,7 +146,7 @@ async def sync(engine, player, fetch_page, account, render, send):
             await run.progress(len(games) - processed)
             me = await account()
             if not isinstance(me, dict) or me.get("puuid") != player.puuid or not me.get("gameName") or not me.get("tagLine"):
-                raise Incident("riot")
+                raise Incident("riot", operation="compte absent ou incohérent")
             name, tag = me["gameName"].lower().replace(" ", ""), me["tagLine"].upper()
             saved = await asyncio.to_thread(batch.saved, games, name, tag)
             for index in range(processed, len(games)):
@@ -174,6 +174,6 @@ async def sync(engine, player, fetch_page, account, render, send):
                     **payload["message"], **reliability.delivery("lol", player.server_id, player.id_compte, last),
                 )
                 if not sent or not sent.id:
-                    raise Incident("discord")
+                    raise Incident("discord", operation="confirmation du récap absente")
         await asyncio.to_thread(batch.confirm, last)
         return last

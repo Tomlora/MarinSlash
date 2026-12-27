@@ -2,6 +2,7 @@
 import ast
 import asyncio
 from collections import Counter
+from contextlib import asynccontextmanager
 import importlib.util
 import io
 import logging
@@ -33,7 +34,7 @@ def method(name, **dependencies):
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "LeagueofLegends")
     node = next(n for n in cls.body if isinstance(n, ast.AsyncFunctionDef) and n.name == name)
     node.decorator_list = []
-    namespace = dict(asyncio=asyncio, io=io, interactions=interactions, logging=logging,
+    namespace = dict(asyncio=asyncio, io=io, interactions=interactions, logging=logging, reliability=reliability,
                      run_match_job=worker.run_match_job, Path=Path, pd=pd,
                      SlashContext=object, chan_discord=object, aiohttp=aiohttp)
     namespace.update(dependencies)
@@ -463,9 +464,88 @@ def test_spectator_failure_does_not_invalidate_match_tracking(spectator, caplog,
     assert "Alerte spectateur LoL" in caplog.text and "secret" not in caplog.text
     if error == "riot":
         spectator.send.assert_not_awaited()
+    else:
+        assert "envoi Discord en échec" in caplog.text
 
 
-def test_actual_tracker_tick_moves_sql_off_loop_and_isolates_failures():
+@pytest.mark.parametrize("final_status", [200, 429])
+def test_history_retries_one_get_after_shared_cooldown(load, monkeypatch, caplog, final_status):
+    riot = load("fonctions.match.riot_api")
+    riot.region = "europe"
+    riot.api_key_lol = "secret-token"
+    trace = reliability.riot_trace("lol")
+    trace.freeze()
+    clock = SimpleNamespace(now=10)
+    calls = []
+
+    async def sleep(seconds):
+        clock.now += seconds
+
+    monkeypatch.setattr(reliability, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(reliability, "asyncio", SimpleNamespace(sleep=sleep))
+    for name in ("_next", "_paused", "_interval"):
+        monkeypatch.setattr(reliability, name, {})
+
+    @asynccontextmanager
+    async def get(url, params):
+        from yarl import URL
+        request = SimpleNamespace(url=URL(url).with_query(params))
+        await trace.on_request_start.send(None, None, request)
+        calls.append(clock.now)
+        response = request.response = Mock(
+            status=429 if len(calls) == 1 else final_status,
+            headers={"Retry-After": "9", "X-Rate-Limit-Type": "method", "X-Method-Rate-Limit": "2:4"},
+            json=AsyncMock(return_value=["EUW1_12"]),
+        )
+        await trace.on_request_end.send(None, None, request)
+        yield response
+
+    history = riot.get_list_matchs_with_puuid(SimpleNamespace(get=get), "secret-puuid", strict=True)
+    if final_status == 200:
+        assert asyncio.run(history) == ["EUW1_12"]
+    else:
+        with pytest.raises(reliability.Incident, match="rate"):
+            asyncio.run(history)
+        assert reliability._paused["lol"] == 28
+    assert calls == [10, 19]
+    assert reliability._interval[("lol", "europe.api.riotgames.com", "historique")] == 2
+    assert "HTTP 429" in caplog.text and "historique" in caplog.text
+    assert "quota=method" in caplog.text and "pause=9 s" in caplog.text
+    assert "secret" not in caplog.text and "api_key" not in caplog.text
+
+
+def test_rank_failure_after_delivery_keeps_spectator_and_does_not_report_an_interruption(caplog):
+    owner = SimpleNamespace(
+        updaterank=AsyncMock(side_effect=reliability.Incident("rate", status=429)),
+        _spectator=AsyncMock(),
+    )
+    player = SimpleNamespace(id_compte=1, server_id=3, banned=False, riot_id="secret", riot_tagline="secret",
+                             spec_tracker=True, puuid="secret", discord=42)
+    handler = method("_sync_account", engine=None, lol_tracking=SimpleNamespace(sync=AsyncMock(return_value="42")),
+                     chan_discord=Mock(), season_activity=season_activity)
+    asyncio.run(handler(owner, player, None))
+    owner.updaterank.assert_awaited_once()
+    owner._spectator.assert_awaited_once_with(player, None, "42")
+    assert "Mise à jour du rang" in caplog.text and "HTTP 429" in caplog.text
+    assert "interrompu" not in caplog.text and "secret" not in caplog.text
+
+
+def test_game_multi_shares_limiter_and_closes_session_on_failure(caplog):
+    history = AsyncMock(side_effect=[["EUW1_12"], reliability.Incident("rate", status=429)])
+    player = pd.DataFrame({"player": {"puuid": "secret", "id_compte": 1}})
+    handler = method("game_multi", get_list_matchs_with_puuid=history, chan_discord=Mock(),
+                     get_id_account_bdd=Mock(return_value=1),
+                     lire_bdd_perso=Mock(side_effect=[pd.DataFrame(), player, pd.DataFrame()]))
+    ctx = SimpleNamespace(guild_id=1, author=SimpleNamespace(id=1), defer=AsyncMock(), send=AsyncMock())
+    asyncio.run(handler(SimpleNamespace(compte_loading=set()), ctx, "player", "euw"))
+    session = history.await_args.args[0]
+    assert session.closed and session.trace_configs
+    assert history.await_count == 2 and history.await_args.kwargs["strict"]
+    assert "indisponible" in ctx.send.await_args.args[0]
+    assert "HTTP 429" in caplog.text and "secret" not in caplog.text
+
+
+def test_actual_tracker_tick_moves_sql_off_loop_and_isolates_failures(caplog):
 
     async def scenario():
         thread = threading.get_ident()
@@ -478,13 +558,15 @@ def test_actual_tracker_tick_moves_sql_off_loop_and_isolates_failures():
         async def sync(row, session):
             attempts.append((row.id_compte, session))
             if row.id_compte == 1:
-                raise RuntimeError("Riot indisponible")
+                raise reliability.Incident("rate", status=429, rate_type="application", retry_after=12)
 
         owner = SimpleNamespace(_update_lock=asyncio.Lock(), _sync_account=sync)
         tracking = SimpleNamespace(ensure_schema=lambda engine: None)
         await method("update", fetch_rows=rows, reliability=reliability, engine=None, lol_tracking=tracking)(owner)
         assert [i for i, _ in attempts] == [1, 2]
         assert all(session.closed for _, session in attempts)
+        assert "Suivi LoL interrompu pour le compte 1 (rate · quota Riot atteint" in caplog.text
+        assert "HTTP 429" in caplog.text and "quota=application" in caplog.text and "pause=12 s" in caplog.text
 
     asyncio.run(scenario())
 

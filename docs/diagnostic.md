@@ -19,6 +19,28 @@ Les alertes sont désactivées par défaut. Choisir un salon réservé à l’é
 
 Les données proviennent des dernières exécutions du bot. La commande ne consomme aucun quota Riot ou Leaguepedia. « Jamais » indique l’absence de mesure depuis la mise en service du suivi.
 
+## Identifier une interruption LoL
+
+L’ancien message « Suivi LoL interrompu pour le compte … (Incident) » masquait la cause. Il ne permet pas de conclure à un dépassement de quota. Les nouveaux journaux indiquent le code, l’opération et le statut HTTP quand ils sont connus. Par exemple, un premier refus temporaire donne ce message.
+
+```text
+Nouvelle tentative de lecture LoL après limitation (rate · quota Riot atteint · historique · HTTP 429 · quota=method · pause=9 s)
+```
+
+Le suivi et les récaps partagent la cadence applicative de Riot. Marin tient aussi compte de la limite annoncée pour chaque méthode, y compris pour les défis. En cas de [HTTP 429 de Riot](https://developer.riotgames.com/docs/portal#web-apis_rate-limiting), Marin suspend les requêtes suivies pendant le délai `Retry-After` en secondes, puis relance une fois la lecture concernée. Le type de quota apparaît si Riot le fournit (`application`, `method` ou `service`). Un succès à cette seconde tentative évite de reporter le compte.
+
+Si une lecture nécessaire au suivi échoue de nouveau, Marin conserve la dernière partie confirmée et reprend le lot à un prochain passage. Pour une nouvelle limitation, il respecte à la fois la pause Riot et le délai croissant du suivi. Le contrôle automatique passe toutes les cinq minutes. `/diagnostic` affiche immédiatement le nombre de comptes encore en échec pour quota et la première reprise possible. Cette indication disparaît après un contrôle réussi. Les alertes automatiques conservent leur seuil de 15 minutes.
+
+| Code du journal | Vérification |
+| --- | --- |
+| `rate` | Limite Riot atteinte. Vérifier la fréquence des autres outils qui utilisent la même clé si le problème persiste. |
+| `key` | Vérifier la présence de la clé LoL et les droits de l’application Riot (401 ou 403). |
+| `riot` | Vérifier l’opération en cause, la validité de la réponse et la disponibilité de Riot (par exemple 503). Un 404 spectateur signifie simplement que le joueur est hors partie. |
+| `permission` ou `discord` | Vérifier le salon, les droits ou la livraison Discord. Un 429 Discord concerne Discord. |
+| `db` ou `other` | Vérifier PostgreSQL ou le détail du contrôle, notamment une inscription modifiée en cours de suivi. |
+
+Une erreur de mise à jour du rang après synchronisation, de défis facultatifs ou d’alerte spectateur fait l’objet d’un message séparé. Elle ne remet pas en cause un récap déjà livré.
+
 ## Déclenchement des alertes
 
 Marin contrôle les serveurs abonnés toutes les cinq minutes. Il avertit le salon dès le premier contrôle qui détecte une tâche arrêtée, une clé Riot absente ou refusée, un problème de droits ou au moins 20 parties à récupérer pour un même jeu. Vérifier `API_LOL` et `API_tft` côté hébergement si Riot refuse la clé.

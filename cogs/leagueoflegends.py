@@ -302,7 +302,7 @@ class LeagueofLegends(Extension):
             self._recap_tasks.discard(completed)
             if not completed.cancelled() and (error := completed.exception()) is not None:
                 logging.getLogger(__name__).error(
-                    "Échec du récap LoL du compte %s (%s)", id_compte, type(error).__name__,
+                    "Échec du récap LoL du compte %s (%s)", id_compte, reliability.describe_error(error),
                 )
 
         task.add_done_callback(finished)
@@ -1102,9 +1102,11 @@ class LeagueofLegends(Extension):
                             if nouveau_role not in member.roles:
                                 await member.add_role(nouveau_role)
 
-                    except Exception:
-                        print('Channel impossible')
-                        print(sys.exc_info())
+                    except Exception as exc:
+                        logging.getLogger(__name__).warning(
+                            "Annonce ou rôle LoL indisponible pour le compte %s (%s)",
+                            key, reliability.describe_error(exc, pending=True),
+                        )
 
                     (await asyncio.to_thread(requete_perso_bdd, f'UPDATE suivi_s{saison} SET tier = :tier, rank = :rank where index = :joueur', {
                         'tier': stats[i]['tier'],
@@ -1292,15 +1294,18 @@ class LeagueofLegends(Extension):
             except IndexError:
                 return await ctx.send("Ce compte n'existe pas ou n'est pas enregistré")
 
-            session = aiohttp.ClientSession()
-
-            ranked, flex, aram = await asyncio.gather(
-                get_list_matchs_with_puuid(session, puuid, queue=420),  # RANKED
-                get_list_matchs_with_puuid(session, puuid, queue=440),  # FLEX
-                get_list_matchs_with_puuid(session, puuid, queue=450),  # ARAM
-            )
-            liste_matchs_riot: list = list(set(ranked + flex + aram))
-            await session.close()
+            try:
+                # Les recherches manuelles partagent la clé et la pause du suivi.
+                async with aiohttp.ClientSession(trace_configs=[reliability.riot_trace("lol")]) as session:
+                    games = []
+                    for queue in (420, 440, 450):  # RANKED, FLEX, ARAM
+                        games.extend(await get_list_matchs_with_puuid(session, puuid, queue=queue, strict=True))
+                    liste_matchs_riot = list(dict.fromkeys(games))
+            except (reliability.Incident, aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                logging.getLogger(__name__).warning(
+                    "Historique LoL indisponible pour le compte %s (%s)", id_compte, reliability.describe_error(exc),
+                )
+                return await ctx.send("Historique Riot indisponible. Réessaie plus tard.")
             liste_matchs_save: pd.DataFrame = (await asyncio.to_thread(lire_bdd_perso, f'''SELECT distinct match_id from matchs where joueur = {id_compte}''', index_col=None)).T
 
             matchs_manquants = pd.Series(liste_matchs_riot)[~pd.Series(liste_matchs_riot).isin(liste_matchs_save['match_id'].tolist())].tolist()
@@ -1384,27 +1389,34 @@ class LeagueofLegends(Extension):
                 destination = channels.lol_others
             if not destination:
                 raise reliability.Incident("permission")
-            channel = await self.bot.fetch_channel(destination)
-            if not channel or not channel.guild or int(channel.guild.id) != int(player.server_id):
-                raise reliability.Incident("permission")
-            return await channel.send(**kwargs)
+            with reliability.discord_request():
+                channel = await self.bot.fetch_channel(destination)
+                if not channel or not channel.guild or int(channel.guild.id) != int(player.server_id):
+                    raise reliability.Incident("permission")
+                return await channel.send(**kwargs)
 
         last = await lol_tracking.sync(
             engine, player, fetch_page, lambda: get_summoner_by_puuid(player.puuid, session), render, send,
         )
         if last and not player.banned:
             # La mise à jour des rôles n'invalide pas un récap déjà livré.
-            channels = await asyncio.to_thread(chan_discord, int(player.server_id))
-            async with season_activity():
-                await self.updaterank(player.id_compte, player.riot_id, player.riot_tagline, channels,
-                                      session, player.puuid, player.discord)
+            try:
+                channels = await asyncio.to_thread(chan_discord, int(player.server_id))
+                async with season_activity():
+                    await self.updaterank(player.id_compte, player.riot_id, player.riot_tagline, channels,
+                                          session, player.puuid, player.discord)
+            except Exception as exc:
+                logging.getLogger(__name__).warning(
+                    "Mise à jour du rang LoL indisponible après synchronisation du compte %s (%s)",
+                    player.id_compte, reliability.describe_error(exc),
+                )
         if player.spec_tracker and (last or not player.spec_send) and not player.banned:
             try:
                 await self._spectator(player, session, last or str(player.id))
             except Exception as exc:
                 logging.getLogger(__name__).warning(
                     "Alerte spectateur LoL indisponible pour le compte %s (%s)",
-                    player.id_compte, type(exc).__name__,
+                    player.id_compte, reliability.describe_error(exc),
                 )
 
     async def _spectator(self, player, session, id_last_game):
@@ -1425,12 +1437,13 @@ class LeagueofLegends(Extension):
         if icon:
             embed.set_thumbnail(url=icon)
 
-        member = await self.bot.fetch_member(player.discord, player.server_id)
-        if not member:
-            raise reliability.Incident("permission")
-        sent = await member.send(
-            embeds=embed, **reliability.delivery("spectator", player.server_id, player.id_compte, game_id),
-        )
+        with reliability.discord_request():
+            member = await self.bot.fetch_member(player.discord, player.server_id)
+            if not member:
+                raise reliability.Incident("permission")
+            sent = await member.send(
+                embeds=embed, **reliability.delivery("spectator", player.server_id, player.id_compte, game_id),
+            )
         if not sent or not sent.id:
             raise reliability.Incident("discord")
         await asyncio.to_thread(
@@ -1461,7 +1474,8 @@ class LeagueofLegends(Extension):
                         await self._sync_account(player, session)
                     except Exception as exc:
                         logging.getLogger(__name__).warning(
-                            "Suivi LoL interrompu pour le compte %s (%s)", player.id_compte, type(exc).__name__,
+                            "Suivi LoL interrompu pour le compte %s (%s)",
+                            player.id_compte, reliability.describe_error(exc),
                         )
 
     async def update_24h(self):
