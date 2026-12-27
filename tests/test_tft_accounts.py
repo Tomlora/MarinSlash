@@ -1,7 +1,9 @@
 """Suivi commun LoL/TFT, sans appels Riot ni connexion Discord."""
 import asyncio
+from collections import OrderedDict
 from copy import deepcopy
 import importlib.util
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -15,7 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 
-from fonctions import reliability, tft_accounts, tft_cards, tft_stats
+from fonctions import reliability, tft_accounts, tft_assets, tft_cards, tft_stats
 
 
 def test_same_name_requires_tag():
@@ -27,6 +29,79 @@ def test_same_name_requires_tag():
     assert tft_accounts.find_account(players[:1], "Marin") is players[0]
     with pytest.raises(ValueError, match="introuvable"):
         tft_accounts.find_account(players, "Marin#ABC")
+
+
+def test_riot_all_zero_or_missing_damage_is_unknown_but_individual_zero_is_valid():
+    lobby = [{"total_damage_to_players": 0} for _ in range(8)]
+    assert all(tft_stats.player_damage(p, lobby) is None for p in lobby)
+    lobby[0] = {"totalDamageToPlayers": 126}
+    assert tft_stats.player_damage(lobby[0], lobby) == 126
+    assert tft_stats.player_damage(lobby[1], lobby) == 0
+    for missing in (None, -1, "0"):
+        assert tft_stats.player_damage(dict(total_damage_to_players=missing), lobby) is None
+    assert tft_stats.player_damage({}, lobby) is None
+
+
+def test_riot_french_catalogue_and_legacy_ids():
+    assert tft_stats.label("DA_Jazz19_DigOnThis") == "Jazz Dig On This"
+    assert tft_stats.label("DA_19_Ahri") == "Ahri"
+    assert tft_stats.label("DA_Mosher19") == "Mosher"
+    raw = {"data": {
+        "Map/Shop/DA_18_Lux": dict(id="DA_18_Lux", name="Lux", image={"full": "Lux.png"}),
+        "DA_Gnar19": dict(name="Gnar", image={"icon": "Gnar.png", "full": "Gnar_Splash.png"}),
+        "DA_Fake": dict(name="À ignorer", image={"full": "https://example.org/a.png"}),
+    }}
+    catalog = dict(champion=tft_assets.index(raw, "16.24.1", "champion"))
+    assert tft_assets.resolve(catalog, "champion", "DA_18_Lux")["icon"].endswith("/Lux.png")
+    assert tft_assets.resolve(catalog, "champion", "DA_GNAR19")["icon"].endswith("/Gnar.png")
+    assert not tft_assets.resolve(catalog, "champion", "DA_Fake")["icon"]
+    assert tft_assets.resolve({}, "item", "TFT_Item_InfinityEdge") == dict(name="Infinity Edge", icon=None)
+
+
+def test_patch_assets_download_cache_render_and_offline_fallback(monkeypatch):
+    monkeypatch.setattr(tft_assets, "_FILES", OrderedDict())
+    monkeypatch.setattr(tft_assets, "_ICONS", OrderedDict())
+    session = MagicMock()
+    sample = BytesIO()
+    Image.new("RGB", (48, 48), "#E47201").save(sample, "PNG")
+
+    def get(url, **kwargs):
+        assert "headers" not in kwargs and url.startswith(tft_assets.CDN)
+        document = ["16.24.1", "16.23.1"]
+        if "/data/" in url:
+            assert "/16.23.1/data/fr_FR/" in url
+            kind = url.split("tft-")[-1].split(".")[0]
+            document = {"data": {"DA_Test19": {"name": "Essai", "image": {"full": f"{kind}.png"}}}}
+        response = MagicMock(status=200, json=AsyncMock(return_value=document),
+                             read=AsyncMock(return_value=sample.getvalue()))
+        return MagicMock(__aenter__=AsyncMock(return_value=response))
+
+    session.get.side_effect = get
+    catalog = asyncio.run(tft_assets.catalog(session, 19, "Version 16.23.245.1"))
+    assert catalog["version"] == "16.23.1"
+    assert asyncio.run(tft_assets.version(session, "TFT Unreal Version ?.?.?.?", 18)) == "16.22.1"
+    assert asyncio.run(tft_assets.version(session, "", 19)) == "16.24.1"
+    player = SimpleNamespace(tft_puuid="tft-10", name="Marin#FR")
+    participants = full_lobby()["info"]["participants"]
+    for p in participants:
+        p.update(units=[dict(character_id="DA_Test19", tier=3, rarity=1, itemNames=["DA_Test19"])]*11,
+                 traits=[dict(name="DA_Test19", num_units=4, tier_current=2)], augments=["DA_Test19"])
+    rows = tft_cards.lobby(participants, player, catalog, {})
+    assert rows[0]["augments"] == ["Essai"] and rows[0]["traits"][0]["name"] == "Essai"
+    assert rows[-1]["units"][0]["items"][0]["name"] == "Essai"
+    avatar = "16.23.1/img/profileicon/1.png"
+    images = asyncio.run(tft_assets.images(session, rows, avatar))
+    assert len(images) == 4 and session.get.call_count == 9
+    assert asyncio.run(tft_assets.images(session, rows, avatar)) == images
+    assert session.get.call_count == 9
+    card = dict(rows=rows, avatar=avatar, match_id="EUW1_9", set_id=19, mode="Classé", minutes=24,
+                last_round="5-4", gold=5, ranking=dict(tier="GOLD", title="Or IV | 53 LP (+29)", detail="Test"))
+    with Image.open(BytesIO(tft_cards.recap(**card, images=images))) as image:
+        assert image.getpixel((92, 87)) == (228, 114, 1)
+        assert any(rgb == (255, 219, 67) for _, rgb in image.crop((350, 217, 1150, 245)).getcolors(30000))
+    assert tft_cards.recap(**card, images={avatar: b"bad png"}).startswith(b"\x89PNG")
+    session.get.side_effect = asyncio.TimeoutError()
+    assert asyncio.run(tft_assets.images(session, [], "16.23.1/img/profileicon/2.png")) == {}
 
 
 @pytest.fixture
@@ -54,6 +129,7 @@ def cog(monkeypatch):
         chan_discord=lambda guild: SimpleNamespace(tft=guild + 100)))
     db = load("fonctions.gestion_bdd")
     module = load("cogs.tft")
+    monkeypatch.setattr(tft_assets, "catalog", AsyncMock(return_value={}))
     module.requete_perso_bdd = db.requete_perso_bdd
     reliability.ensure_schema(db.engine)
     db.requete_perso_bdd("""
@@ -143,7 +219,6 @@ def test_first_sync_then_new_game(cog, history):
     bot.fetch_channel.assert_not_awaited()
 
     cog.get_matchs_by_puuid.return_value = ["EUW1_6"]
-    cog.get_data_trait = AsyncMock(return_value=[])
     cog.riot_get = AsyncMock(side_effect=[match_data("EUW1_6", "tft-11"), []])
     bot.fetch_channel.return_value.send.side_effect = RuntimeError("Discord")
     with pytest.raises(RuntimeError):
@@ -154,7 +229,8 @@ def test_first_sync_then_new_game(cog, history):
     assert player.pending_recap["match_id"] == "EUW1_6"
     asyncio.run(obj.update_player(player, None))
     bot.fetch_channel.assert_awaited_with(102)
-    assert bot.fetch_channel.return_value.send.await_args.kwargs["embeds"].footer.text.endswith("EUW1_6")
+    assert player.pending_recap["embed"]["footer"]["text"].endswith("EUW1_6")
+    assert "embeds" not in bot.fetch_channel.return_value.send.await_args.kwargs
     player, = tft_accounts.accounts(cog.engine, 2)
     assert player.last_match == "EUW1_6"
     asyncio.run(obj.update_player(player, None))
@@ -190,7 +266,7 @@ def test_riot_retry_uses_the_quota_of_the_requested_service(cog, monkeypatch, se
 def match_data(mid="EUW1_9", puuid="tft-10"):
     participant = dict(
         puuid=puuid, placement=1, last_round=36, level=8, gold_left=12,
-        total_damage_to_players=124,
+        total_damage_to_players=124, profileIconId=123,
         traits=[dict(name="Set16_Test", tier_current=2, tier_total=3, num_units=4)],
         units=[dict(character_id="TFT16_Test", tier=2, rarity=1)])
     info = dict(queue_id=1100, tft_set_number=16, game_length=1900, participants=[participant])
@@ -206,15 +282,15 @@ def test_full_recap_uses_tft_id_for_all_writes(cog):
     tft_accounts.link_account(cog.engine, 10, "tft-10", lol_puuid="lol-10")
     player, = tft_accounts.accounts(cog.engine, 1)
     cog.get_matchs_by_puuid = AsyncMock(return_value=["EUW1_9"])
-    cog.get_data_trait = AsyncMock(return_value=[])
     cog.riot_get = AsyncMock(side_effect=[match_data(), ranked()])
     bot = SimpleNamespace(fetch_channel=AsyncMock())
     obj = object.__new__(cog.tft)
     cog.tft.__init__(obj, bot)
     asyncio.run(obj.update_player(player, None))
     cog.get_matchs_by_puuid.assert_awaited_once_with(None, "tft-10", count=20)
-    embed = bot.fetch_channel.return_value.send.await_args.kwargs["embeds"]
-    assert "MARIN#FR" in embed.title and "+20" in embed.fields[1].name
+    sent = bot.fetch_channel.return_value.send.await_args.kwargs
+    assert "embeds" not in sent and sent["file"].file.getvalue().startswith(b"\x89PNG")
+    assert cog.current_rank(player, ranked()[1], True)["title"] == "Or I | 76 LP (+20)"
     with cog.engine.connect() as conn:
         for table in ("trackertft_traits", "trackertft_mobs"):
             assert conn.execute(text(f"SELECT joueur, id FROM {table}")).all() == [(1, "EUW1_9")]
@@ -283,7 +359,6 @@ def test_no_fallback_to_lol_or_to_another_account(cog):
 @pytest.fixture
 def linked(cog):
     tft_accounts.link_account(cog.engine, 10, "tft-10", lol_puuid="lol-10")
-    cog.get_data_trait = AsyncMock(return_value=[])
     cog.get_matchs_by_puuid = AsyncMock(return_value=["EUW1_9", "EUW1_1"])
     return tft_accounts.accounts(cog.engine, 1)[0]
 
@@ -296,11 +371,12 @@ def test_retry_preserves_lp_and_imports_missed_games_once(cog, linked):
     cog.riot_get = AsyncMock(side_effect=[match_data("EUW1_8"), match_data(), ranked()])
     with pytest.raises(RuntimeError, match="Discord"):
         asyncio.run(tracker(cog, bot).update_player(linked, None))
-    first = send.await_args.kwargs["embeds"]
+    first = send.await_args.kwargs["file"].file.getvalue()
     first_nonce = send.await_args.kwargs["nonce"]
     assert send.await_args.kwargs["enforce_nonce"]
-    assert "+20" in first.fields[1].name and "2 parties" in first.description
     waiting, = tft_accounts.accounts(cog.engine, 1)
+    card = waiting.pending_recap["card"]
+    assert "+20" in card["ranking"]["title"] and "2 parties" in card["summary"]
     assert (waiting.last_match, waiting.LP, waiting.pending_recap["match_id"]) == ("EUW1_1", 56, "EUW1_9")
 
     # Simuler un redémarrage entre l'échec Discord et la reprise.
@@ -308,7 +384,7 @@ def test_retry_preserves_lp_and_imports_missed_games_once(cog, linked):
     cog.api_key_tft = None
     asyncio.run(restarted.update_player(waiting, None))
     assert send.await_args.kwargs["nonce"] == first_nonce
-    assert send.await_args.kwargs["embeds"].to_dict() == first.to_dict()
+    assert send.await_args.kwargs["file"].file.getvalue() == first
     assert cog.riot_get.await_count == 3 and cog.get_matchs_by_puuid.await_count == 1
     done, = tft_accounts.accounts(cog.engine, 1)
     assert (done.last_match, done.LP, done.pending_recap) == ("EUW1_9", 76, None)
@@ -334,11 +410,12 @@ def test_missing_acknowledgment_keeps_tft_cursor(cog, linked):
     assert waiting.pending_recap and waiting.last_match == linked.last_match
 
 
-def test_paginated_recovery_resumes_after_complete_batch_and_sends_one_summary(cog):
+def test_paginated_recovery_resumes_after_complete_batch_and_sends_one_summary(cog, monkeypatch):
+    render = MagicMock(wraps=tft_cards.recap)
+    monkeypatch.setattr(tft_cards, "recap", render)
     tft_accounts.link_account(cog.engine, 10, "tft-10", lol_puuid="lol-10")
     player, = tft_accounts.accounts(cog.engine, 1)
     bot = SimpleNamespace(fetch_channel=AsyncMock())
-    cog.get_data_trait = AsyncMock(return_value=[])
     matches = [f"EUW1_{i}" for i in range(2, 24)]
     games = [match_data(mid) for mid in matches]
     for game in games[1::2]:
@@ -362,10 +439,11 @@ def test_paginated_recovery_resumes_after_complete_batch_and_sends_one_summary(c
     assert [path.split("/")[-1] for path in paths[-3:-1]] == matches[20:]
     sender = bot.fetch_channel.return_value.send
     sender.assert_awaited_once()
-    embed = sender.await_args.kwargs["embeds"]
-    assert "22 parties" in embed.description and "Placement moyen · **4.50**" in embed.description
-    assert "Top 1 · **11**" in embed.description and "Top 4 · **11**" in embed.description
-    assert embed.footer.text.endswith("EUW1_23")
+    assert "embeds" not in sender.await_args.kwargs
+    summary = render.call_args.kwargs["summary"]
+    assert "22 parties" in summary and "Moyenne 4.50" in summary
+    assert "Top 1 × 11" in summary and "Top 4 × 11" in summary
+    assert render.call_args.kwargs["match_id"] == "EUW1_23"
     done, = tft_accounts.accounts(cog.engine, 1)
     assert (done.last_match, done.LP, done.pending_recap) == ("EUW1_23", 76, None)
     with cog.engine.connect() as conn:
@@ -433,8 +511,9 @@ def test_manual_recap_is_read_only_and_refuses_other_participants(cog, linked):
     ctx = SimpleNamespace(guild_id=1, defer=AsyncMock(), send=AsyncMock())
     cog.riot_get = AsyncMock(side_effect=[match_data(), ranked(), match_data(puuid="lol-10")])
     asyncio.run(cog.tft.gametft.callback(None, ctx, "marin"))
-    label = ctx.send.await_args.kwargs["embeds"].fields[1].name
-    assert "Classement actuel" in label and "+20" not in label
+    assert "embeds" not in ctx.send.await_args.kwargs
+    rank = cog.current_rank(linked, ranked()[1], False)
+    assert "Classement actuel" in rank["detail"] and "+20" not in rank["title"]
     asyncio.run(cog.tft.gametft.callback(None, ctx, "marin"))
     assert "indisponible" in ctx.send.await_args.args[0]
     assert tft_accounts.accounts(cog.engine, 1)[0] == linked
@@ -521,8 +600,8 @@ def test_full_lobby_persists_only_display_data_and_renders_after_restart(cog, li
     rows = pending["card"]["rows"]
     assert [r["top"] for r in rows] == list(range(1, 9))
     assert rows[-1]["name"] == "Player8" and rows[0]["name"] == linked.name
-    assert rows[0]["gear"] == [["Test", "Infinity Edge"]]
-    assert rows[0]["augments"] == ["Test Augment"] and rows[0]["traits"] == ["4 Test"]
+    assert rows[0]["units"][0]["items"][0]["name"] == "Infinity Edge"
+    assert rows[0]["augments"] == ["Test Augment"] and rows[0]["traits"][0]["count"] == 4
     asyncio.run(tracker(cog, bot).update_player(waiting, None))
     images = [call.kwargs["file"].file.getvalue() for call in sender.await_args_list]
     assert images[0] == images[1] and images[0].startswith(b"\x89PNG")
@@ -543,6 +622,44 @@ def test_card_fallback_and_legacy_pending(cog, monkeypatch):
     ctx.send.assert_awaited_with(embeds="embed")
     asyncio.run(cog.send_card(ctx, "old", tft_cards.recap))
     ctx.send.assert_awaited_with(embeds="old")
+
+
+def test_zero_damage_not_stored_as_a_stat_and_text_fallback(cog, linked, monkeypatch):
+    class Forbidden(Exception):
+        pass
+
+    monkeypatch.setattr(cog.interactions.errors, "Forbidden", Forbidden)
+    game = full_lobby()
+    for participant in game["info"]["participants"]:
+        participant["total_damage_to_players"] = 0
+    cog.riot_get = AsyncMock(side_effect=[game, ranked()])
+    bot = SimpleNamespace(fetch_channel=AsyncMock())
+    sender = bot.fetch_channel.return_value.send
+    sender.side_effect = [Forbidden(), SimpleNamespace(id=12)]
+    asyncio.run(tracker(cog, bot).update_player(linked, None))
+    image, fallback = sender.await_args_list
+    assert "file" in image.kwargs and "embeds" not in image.kwargs
+    assert "file" not in fallback.kwargs
+    embed = fallback.kwargs["embeds"]
+    assert "indisponibles" in embed.fields[0].value and "+20" in embed.fields[1].name
+    assert any("Infinity Edge" in f.value for f in embed.fields)
+    history = tft_stats.history(cog.engine, linked, 16, "ALL")
+    assert len(history) == 1 and history[0].dmg is None
+    ctx = SimpleNamespace(guild_id=1, send=AsyncMock(), defer=AsyncMock())
+    asyncio.run(cog.tft.tftstats.callback(None, ctx, "marin", 16, "RANKED"))
+    assert ctx.send.await_args.kwargs["embeds"].fields[1].value.endswith("—")
+    asyncio.run(cog.tft.tftstats.callback(None, ctx, "marin", 16))
+    assert ctx.send.await_args.kwargs["embeds"].fields[1].value.endswith("90")
+
+
+def test_profile_uses_tft_identity_once_and_is_optional(cog, linked):
+    session = MagicMock()
+    cog.riot_get = AsyncMock(side_effect=[dict(profileIconId=5870), TimeoutError()])
+    for _ in range(2):
+        assert asyncio.run(cog.profile_icon(session, linked, {})) == 5870
+    cog.riot_get.assert_awaited_once_with(session, "tft/summoner/v1/summoners/by-puuid/tft-10", host="euw1")
+    assert asyncio.run(cog.profile_icon(session, linked, {"profileIconId": 1})) == 1
+    assert asyncio.run(cog.profile_icon(session, SimpleNamespace(tft_puuid="other"), {})) is None
 
 
 def test_recent_placement_filters_and_command_options(cog, linked):

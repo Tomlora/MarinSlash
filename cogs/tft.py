@@ -1,9 +1,9 @@
 import asyncio
 import logging
 import os
-import re
 from dataclasses import dataclass
 from io import BytesIO
+from time import monotonic
 from urllib.parse import quote
 
 import aiohttp
@@ -11,7 +11,7 @@ import interactions
 import pandas as pd
 from interactions import SlashCommandOption, Extension, SlashContext, slash_command, listen, Task, IntervalTrigger
 
-from fonctions import reliability, tft_accounts, tft_cards, tft_stats
+from fonctions import reliability, tft_accounts, tft_assets, tft_cards, tft_stats
 from fonctions.channels_discord import chan_discord
 from fonctions.gestion_bdd import engine, lire_bdd_perso
 from fonctions.lol_lp import rank_change
@@ -73,15 +73,29 @@ async def get_matchs_by_puuid(session, puuid, count=PAGE_SIZE, *, start=0):
     return matches
 
 
-async def get_data_trait(session):
-    url = 'https://raw.communitydragon.org/pbe/plugins/rcp-be-lol-game-data/global/fr_fr/v1/tfttraits.json'
-    async with session.get(url) as response:
-        if response.status == 200:
-            data = await response.json()
-        else:
-            data = None
+_profiles = {}
 
-        return data
+
+async def profile_icon(session, player, participant):
+    """Un seul appel facultatif sur le compte suivi, jamais pour les sept adversaires."""
+    icon = participant.get("profileIconId", participant.get("profile_icon_id"))
+    if isinstance(icon, int) and icon >= 0:
+        return icon
+    saved = _profiles.get(player.tft_puuid)
+    if saved and saved[0] > monotonic():
+        return saved[1]
+    if session is None or not api_key_tft:
+        return None
+    try:
+        profile = await asyncio.wait_for(riot_get(
+            session, f"tft/summoner/v1/summoners/by-puuid/{player.tft_puuid}", host=my_region
+        ), timeout=3)
+        icon = profile.get("profileIconId")
+        if isinstance(icon, int) and icon >= 0:
+            _profiles[player.tft_puuid] = monotonic() + 6*3600, icon
+            return icon
+    except (aiohttp.ClientError, asyncio.TimeoutError, AttributeError, ValueError):
+        pass
 
 
 async def matchtft_by_puuid(idgames, session, puuid, match_id=None):
@@ -119,6 +133,7 @@ class TftGame:
     traits: pd.DataFrame
     units: pd.DataFrame
     participants: list
+    game_version: str = ""
 
 
 async def load_game(player, session, idgames=0, match_id=None):
@@ -137,13 +152,13 @@ async def load_game(player, session, idgames=0, match_id=None):
     stats = dict(
         mode="RANKED" if info["queue_id"] == 1100 else "NORMAL",
         top=participant["placement"], gold=participant["gold_left"],
-        level=participant["level"], dmg=participant["total_damage_to_players"],
+        level=participant["level"], dmg=tft_stats.player_damage(participant, info["participants"]),
         last_round=f"{stage}-{last_round - offset}", set=info["tft_set_number"],
         played_at=tft_stats.game_datetime(info.get("game_datetime")),
     )
     return TftGame(match_id, stats, round(info["game_length"] / 60),
                    pd.DataFrame(participant["traits"]), pd.DataFrame(participant["units"]),
-                   info["participants"])
+                   info["participants"], info.get("game_version"))
 
 
 async def opponent_names(game, player, session):
@@ -172,57 +187,71 @@ async def opponent_names(game, player, session):
     return names
 
 
-async def recap_payload(player, session, game, profile, *, placements=()):
-    """Le profil Riot est actuel. Une consultation manuelle n’a pas de delta historique."""
-    stats = game.stats
-    placement = stats["top"]
-    embed = interactions.Embed(
-        title=f"TFT · {player.name.upper()} · Top {placement} · {MODE_LABELS[stats['mode']]}",
-        color=player_color(player),
-    )
-    embed.add_field(name=f"Set {stats['set']} · {game.minutes} min · Manche {stats['last_round']}",
-                    value=f"Niveau {stats['level']} · {stats['gold']} or · {stats['dmg']} dégâts", inline=True)
-    if profile:
-        wins, losses = profile["wins"], profile["losses"]
-        wr = round(wins / max(wins + losses, 1) * 100, 1)
-        tier, rank, lp = profile["tier"], profile["rank"], profile["leaguePoints"]
-        label = f"{emote_rank_discord.get(tier, tier)} {rank} | {lp}LP"
-        if placements:
-            change = rank_change(f"{player.tier} {player.rank}", player.LP,
-                                 f"{tier} {rank}", lp, dict_rankid)
-            label += f" ({change.daily_label()[0]})"
-        else:
-            label = "Classement actuel · " + label
-        embed.add_field(name=label, value=f"Victoires Riot · **{wr} %**", inline=True)
+def current_rank(player, profile, tracked):
+    if not profile:
+        return dict(title="Non classé", detail="En placement")
+    wins, losses = profile["wins"], profile["losses"]
+    wr = round(wins / max(wins + losses, 1) * 100, 1)
+    tier, rank, lp = profile["tier"], profile["rank"], profile["leaguePoints"]
+    title = f"{tft_cards.TIERS.get(tier, tier)} {rank} | {lp} LP"
+    detail = f"{wr:g} % de victoires".replace(".", ",")
+    if tracked:
+        change = rank_change(f"{player.tier} {player.rank}", player.LP,
+                             f"{tier} {rank}", lp, dict_rankid)
+        title += f" ({change.signed_lp})"
+        if change.placement or change.divisions:
+            action = "Placement" if change.placement else "Promotion" if change.divisions > 0 else "Relégation"
+            detail = action + " · " + detail
     else:
-        embed.add_field(name="Non classé", value="En placement", inline=False)
-    if len(placements) > 1:
-        embed.description = (
-            f"{len(placements)} parties récupérées · dernière partie affichée.\n"
-            f"Top 1 · **{placements.count(1)}** · Top 4 · **{sum(p <= 4 for p in placements)}** · "
-            f"Placement moyen · **{sum(placements) / len(placements):.2f}**\n"
-            "La variation de LP couvre la période depuis le dernier relevé."
-        )
+        detail = "Classement actuel · " + detail
+    return dict(title=title, detail=detail, tier=tier)
 
-    try:
-        data = await asyncio.wait_for(get_data_trait(session), timeout=4)
-    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
-        data = []
-    names = {t["trait_id"]: t["display_name"] for t in (data or [])
-             if "trait_id" in t and "display_name" in t}
-    rows = tft_cards.lobby(game.participants, player, names, await opponent_names(game, player, session))
-    hero = next(r for r in rows if r["focus"])
+
+def fallback_embed(player, card):
+    """Ce texte n'est envoyé que si la pièce jointe est indisponible."""
+    hero = next(r for r in card["rows"] if r["focus"])
+    rank = card["ranking"]
+    embed = interactions.Embed(
+        title=f"TFT · {player.name.upper()} · Top {hero['top']} · {card['mode']}",
+        color=player_color(player),
+        description=card["summary"],
+    )
+    damage = "Dégâts indisponibles" if hero["damage"] is None else f"{hero['damage']} dégâts"
+    embed.add_field(name=f"Set {card['set_id']} · {card['minutes']} min · Manche {card['last_round']}",
+                    value=f"Niveau {hero['level']} · {card['gold']} or · {damage}", inline=True)
+    embed.add_field(name=rank["title"], value=rank["detail"], inline=True)
     for title, items in (
-        ("Synergies actives", hero["traits"]),
-        ("Plateau", [f"{name} {tier}★" for name, tier in hero["units"]]),
+        ("Synergies actives", [f"{t['count']} {t['name']}" for t in hero["traits"]]),
+        ("Plateau", [f"{u['name']} {u['tier']}⭐" for u in hero["units"]]),
+        ("Objets équipés", [u["name"] + " · " + ", ".join(item["name"] for item in u["items"])
+                            for u in hero["units"] if u["items"]]),
         ("Optimisations", hero["augments"]),
     ):
         if items:
-            embed.add_field(name=title, value=" · ".join(items)[:1024], inline=False)
-    embed.set_footer(text=f"Version {Version} by Tomlora - Match {game.match_id}")
-    card = dict(rows=rows, match_id=game.match_id, set_id=stats["set"], mode=MODE_LABELS[stats["mode"]],
-                minutes=game.minutes, last_round=stats["last_round"])
-    return embed, card
+            sep = "\n" if title == "Objets équipés" else " · "
+            embed.add_field(name=title, value=sep.join(items)[:1024], inline=False)
+    embed.set_footer(text=f"Version {Version} by Tomlora - Match {card['match_id']}")
+    return embed
+
+
+async def recap_payload(player, session, game, profile, *, placements=()):
+    stats = game.stats
+    hero = next(p for p in game.participants if p.get("puuid") == player.tft_puuid)
+    catalogue, names, icon = await asyncio.gather(
+        tft_assets.catalog(session, stats["set"], game.game_version),
+        opponent_names(game, player, session), profile_icon(session, player, hero),
+    )
+    avatar = f"{catalogue['version']}/img/profileicon/{icon}.png" if icon is not None and catalogue else None
+    summary = None
+    if len(placements) > 1:
+        summary = (f"{len(placements)} parties  ·  Top 1 × {placements.count(1)}  ·  "
+                   f"Top 4 × {sum(p <= 4 for p in placements)}  ·  "
+                   f"Moyenne {sum(placements) / len(placements):.2f}  ·  Dernière partie affichée, LP sur la période")
+    card = dict(rows=tft_cards.lobby(game.participants, player, catalogue, names),
+                match_id=game.match_id, set_id=stats["set"], mode=MODE_LABELS[stats["mode"]],
+                minutes=game.minutes, last_round=stats["last_round"], gold=stats["gold"],
+                ranking=current_rank(player, profile, bool(placements)), avatar=avatar, summary=summary)
+    return fallback_embed(player, card), card
 
 
 async def catch_up(player, session, run):
@@ -268,25 +297,31 @@ async def catch_up(player, session, run):
         return pending
 
 
-async def send_card(destination, embed, renderer, *, delivery=None, **data):
+async def send_card(destination, embed, renderer, *, delivery=None, session=None, **data):
     delivery = delivery or {}
+    recap = renderer is tft_cards.recap
+    if recap and "ranking" not in data:
+        # L'ancien JSON ne contient le classement que dans son embed.
+        gear = next((r.get("gear") for r in data.get("rows", []) if r["focus"]), [])
+        if gear:
+            details = "\n".join(f"**{unit}** · {items}" for unit, items in gear)
+            embed.add_field(name="Objets équipés", value=details[:1024], inline=False)
+        return await destination.send(embeds=embed, **delivery)
     if data:
         try:
+            if recap:
+                data["images"] = await tft_assets.images(session, data["rows"], data["avatar"])
             png = await asyncio.to_thread(renderer, **data)
         except Exception:
             logger.exception("Rendu de la carte TFT indisponible")
         else:
             try:
-                return await destination.send(
-                    embeds=embed, file=interactions.File(BytesIO(png), file_name="tft.png"), **delivery)
+                kwargs = {} if recap else {"embeds": embed}
+                return await destination.send(file=interactions.File(BytesIO(png), file_name="tft.png"),
+                                              **kwargs, **delivery)
             except interactions.errors.Forbidden:
                 # Si seules les pièces jointes sont interdites, conserver le récap texte.
                 pass
-        if data.get("rows"):
-            gear = next((r["gear"] for r in data["rows"] if r["focus"]), [])
-            if gear:
-                details = "\n".join(f"**{unit}** · {items}" for unit, items in gear)
-                embed.add_field(name="Objets équipés", value=details[:1024], inline=False)
     return await destination.send(embeds=embed, **delivery)
 
 
@@ -313,6 +348,17 @@ def set_label(set_id, mode):
     return f"Set {set_id} · {MODE_LABELS[mode]}"
 
 
+async def localized(set_id, kind):
+    async with aiohttp.ClientSession() as session:
+        catalog = await tft_assets.catalog(session, set_id, kinds=(kind,))
+    return lambda ref: tft_assets.resolve(catalog, kind, ref)["name"]
+
+
+def mean_damage(frame):
+    valid = frame["dmg"].dropna()
+    return int(round(valid.mean())) if len(valid) else None
+
+
 async def recent(ctx, joueur, set_id, mode, graph):
     await ctx.defer()
     players = await command_players(ctx, joueur)
@@ -334,7 +380,7 @@ async def recent(ctx, joueur, set_id, mode, graph):
                                mode=MODE_LABELS[mode], placements=placements)
     embed.description = "\n".join(
         f"**Top {r.top}** · <t:{int(r.played_at.timestamp())}:f> · {r.mode} · niv. {r.level} · "
-        f"{r.dmg} dégâts · `{r.match_id}`" for r in rows)
+        f"{r.dmg if r.dmg is not None else '—'} dégâts · `{r.match_id}`" for r in rows)
     await ctx.send(embeds=embed)
 
 
@@ -343,9 +389,10 @@ async def composition_table(ctx, set_id, mode, minimum, player=None, order="avg_
                                       mode, player, order)
     if not entries:
         return await ctx.send("Aucune composition active avec ce minimum de parties sur ce set.")
+    trait_name = await localized(set_id, "trait")
     lines = []
     for i, row in enumerate(entries, 1):
-        traits = " + ".join(tft_stats.label(t) for t in row.traits)
+        traits = " + ".join(map(trait_name, row.traits))
         lines.append(f"**{i}. {traits}** · {row.games} parties\n"
                      f"Moy. {row.avg_top:.2f} · Top 1 {row.wins:.1f} % · Top 4 {row.top4:.1f} %")
     embed = interactions.Embed(
@@ -388,8 +435,8 @@ class tft(Extension):
         players = await command_players(ctx, summonername)
         if not players:
             return
-        try:
-            async with aiohttp.ClientSession() as session:
+        async with aiohttp.ClientSession() as session:
+            try:
                 player = players[0]
                 if not player.tft_puuid:
                     return await ctx.send("La synchronisation du PUUID TFT est en attente.")
@@ -398,9 +445,9 @@ class tft(Extension):
                     return await ctx.send("Aucune partie TFT trouvée à cette position.")
                 profile = await get_stats_ranked(session, player.tft_puuid)
                 embed, card = await recap_payload(player, session, game, profile)
-        except (aiohttp.ClientError, asyncio.TimeoutError):
-            return await ctx.send("Riot est indisponible. Réessaie dans quelques minutes.")
-        await send_card(ctx, embed, tft_cards.recap, **card)
+            except (aiohttp.ClientError, asyncio.TimeoutError):
+                return await ctx.send("Riot est indisponible. Réessaie dans quelques minutes.")
+            await send_card(ctx, embed, tft_cards.recap, session=session, **card)
 
     async def update_player(self, player, session, *, run=None):
         tft_puuid = player.tft_puuid
@@ -447,7 +494,7 @@ class tft(Extension):
             raise reliability.Incident("permission")
         delivery = reliability.delivery("tft", player.server_id, player.tracker_id, pending["match_id"])
         sent = await send_card(channel, interactions.Embed.from_dict(pending["embed"]), tft_cards.recap,
-                               delivery=delivery, **pending.get("card", {}))
+                               delivery=delivery, session=session, **pending.get("card", {}))
         if not sent or not sent.id:
             raise reliability.Incident("discord")
         await asyncio.to_thread(tft_accounts.confirm_recap, engine, player, pending)
@@ -569,7 +616,7 @@ class tft(Extension):
         top4_rate = round((top4_count / total_games) * 100, 1)
         avg_gold = round(df_stats['gold'].mean(), 1)
         avg_level = round(df_stats['level'].mean(), 1)
-        avg_dmg = round(df_stats['dmg'].mean(), 0)
+        avg_dmg = mean_damage(df_stats)
 
         # Distribution des placements
         placement_dist = df_stats['top'].value_counts().sort_index()
@@ -592,7 +639,8 @@ class tft(Extension):
 
         embed.add_field(
             name="📈 Moyennes",
-            value=f"**Or restant** : {avg_gold}\n**Niveau** : {avg_level}\n**Dégâts** : {int(avg_dmg)}",
+            value=f"**Or restant** : {avg_gold}\n**Niveau** : {avg_level}\n"
+                  f"**Dégâts** : {avg_dmg if avg_dmg is not None else '—'}",
             inline=True
         )
 
@@ -691,10 +739,7 @@ class tft(Extension):
             await ctx.send(f"Aucune composition trouvée pour **{summonername.upper()}**.")
             return
 
-        # Nettoyer les noms de traits
-        df_traits['name_clean'] = df_traits['name'].apply(
-            lambda x: re.sub(r'(Set\d+_|TFT\d+_)', '', x)
-        )
+        df_traits['name_clean'] = df_traits['name'].map(await localized(set, "trait"))
 
         # Agréger par trait
         trait_stats = df_traits.groupby('name_clean').agg(
@@ -777,7 +822,7 @@ class tft(Extension):
                 'top4_rate': round((len(df[df['top'] <= 4]) / total) * 100, 1),
                 'avg_gold': round(df['gold'].mean(), 1),
                 'avg_level': round(df['level'].mean(), 1),
-                'avg_dmg': round(df['dmg'].mean(), 0)
+                'avg_dmg': mean_damage(df)
             }
 
         stats1 = get_player_stats(players[0])
@@ -817,13 +862,17 @@ class tft(Extension):
             ("Top 4 rate", f"{stats1['top4_rate']}%", f"{stats2['top4_rate']}%", False),
             ("Or moyen", stats1['avg_gold'], stats2['avg_gold'], False),
             ("Niveau moyen", stats1['avg_level'], stats2['avg_level'], False),
-            ("Dégâts moyens", int(stats1['avg_dmg']), int(stats2['avg_dmg']), False),
+            ("Dégâts moyens", stats1['avg_dmg'], stats2['avg_dmg'], False),
         ]
 
         j1_text = ""
         j2_text = ""
 
         for label, v1, v2, lower_better in comparisons:
+            if v1 is None or v2 is None:
+                j1_text += f"⚪ **{label}** : {v1 if v1 is not None else '—'}\n"
+                j2_text += f"⚪ **{label}** : {v2 if v2 is not None else '—'}\n"
+                continue
             # Convertir pour comparaison numérique si pourcentage
             v1_num = float(str(v1).replace('%', '')) if isinstance(v1, str) else v1
             v2_num = float(str(v2).replace('%', '')) if isinstance(v2, str) else v2
@@ -880,10 +929,7 @@ class tft(Extension):
             await ctx.send(f"Aucune unité trouvée pour **{summonername.upper()}**.")
             return
 
-        # Nettoyer les noms
-        df_units['name_clean'] = df_units['character_id'].apply(
-            lambda x: re.sub(r'tft\d+_', '', x, flags=re.IGNORECASE)
-        )
+        df_units['name_clean'] = df_units['character_id'].map(await localized(set, "champion"))
 
         # Agréger par unité
         unit_stats = df_units.groupby('name_clean').agg(
@@ -912,7 +958,7 @@ class tft(Extension):
 
         units_text = ""
         for idx, row in unit_stats.iterrows():
-            name = row['name_clean'].capitalize()
+            name = row['name_clean']
             count = row['count']
             avg_top = round(row['avg_top'], 2)
             avg_tier = round(row['avg_tier'], 1)

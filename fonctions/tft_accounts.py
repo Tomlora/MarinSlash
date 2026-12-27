@@ -10,7 +10,9 @@ def ensure_schema(engine):
                           "ADD COLUMN IF NOT EXISTS pending_recap JSONB"))
         conn.execute(text("""CREATE UNIQUE INDEX IF NOT EXISTS trackertft_tracker_id
                              ON trackertft (tracker_id)"""))
-        conn.execute(text("ALTER TABLE trackertft_stats ADD COLUMN IF NOT EXISTS played_at TIMESTAMPTZ"))
+        conn.execute(text("""ALTER TABLE trackertft_stats
+                             ADD COLUMN IF NOT EXISTS played_at TIMESTAMPTZ,
+                             ALTER COLUMN dmg DROP NOT NULL"""))
         conn.execute(text("""CREATE INDEX IF NOT EXISTS trackertft_stats_history
                              ON trackertft_stats (joueur, "set", played_at DESC)"""))
 

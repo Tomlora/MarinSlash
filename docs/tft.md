@@ -6,9 +6,17 @@ Inscris ton compte avec `/lol_compte add`. Utilise le pseudo complet, par exempl
 
 `/gametft summonername:Marin` affiche ta dernière partie Riot sans modifier ton historique. L’option `idgames` va de 0 à 19 et remonte une partie à chaque incrément.
 
-Le récap automatique et la consultation manuelle affichent une carte PNG. Elle classe les participants de la partie, normalement huit, et compare leurs niveaux, dégâts, unités, étoiles et synergies actives. Ta ligne est surlignée. En bas de carte, tu retrouves les objets par unité et les optimisations que Riot a fournies. Certaines désignations peuvent rester en anglais. Lorsque le nom d’un adversaire manque, une recherche Riot facultative le complète. En cas d’indisponibilité, son placement sert de repère.
+Le récap automatique et la consultation manuelle envoient une seule image. L’en-tête affiche ton icône de profil Riot, ton placement, ton rang avec son emblème, tes LP et ton taux de victoire. Ta ligne est surlignée. Les étoiles jaunes indiquent le niveau de chaque champion et ses objets figurent juste en dessous. À droite, chaque logo de synergie est suivi du nombre d’unités. Les optimisations apparaissent sous le tableau lorsque Riot les fournit.
+
+Les identifiants commençant par `DA_`, comme `DA_Gnar19`, sont des références internes de Riot. Marin utilise le [catalogue TFT de Data Dragon](https://developer.riotgames.com/docs/tft) en français pour afficher les vrais noms ou les icônes. Les commandes de compositions et de champions utilisent ce même catalogue. Si une ressource manque, la carte conserve un nom raccourci ou des initiales, sans ce préfixe. Si le nom d’un adversaire manque, une recherche Riot facultative le complète. En cas d’indisponibilité, son placement sert de repère.
 
 Le rang de la consultation manuelle est le rang actuel. Sur un récap automatique, la variation de LP couvre la période depuis le relevé précédent. Si tu as joué plusieurs parties entre deux annonces, tu reçois un seul récap. Il indique le nombre de parties, de victoires et de top 4, ainsi que le placement moyen. La carte présente la partie la plus récente.
+
+## Pourquoi les dégâts peuvent manquer
+
+Le chiffre mesure les dégâts infligés **aux autres joueurs**. Des parties entières avec huit zéros dans le champ `total_damage_to_players` ont été [signalées à Riot sur le set 18](https://github.com/RiotGames/developer-relations/issues/1187). Sans réponse brute de la partie, on ne peut pas attribuer un ancien zéro à ce problème avec certitude.
+
+Marin conserve un zéro individuel si un autre participant a infligé des dégâts. Si aucun participant n’a de valeur positive ou si la donnée d’un joueur est absente, la carte omet la mesure indisponible et le signale en bas. Les nouvelles parties concernées gardent leur placement et leurs autres statistiques, avec `NULL` dans `trackertft_stats.dmg`. Les moyennes et records ignorent ces valeurs manquantes. Les anciens zéros restent intacts car la base ne conserve pas systématiquement les huit participants.
 
 ## Explorer les statistiques
 
@@ -30,6 +38,8 @@ Au démarrage, le rôle PostgreSQL du bot doit pouvoir modifier `trackertft` et 
 
 La première synchronisation est silencieuse. Ensuite, le bot parcourt l’historique Riot par pages de 20 jusqu’au dernier match annoncé ou à la fin de l’historique disponible. Il importe les parties de la plus ancienne à la plus récente. Si Riot s’interrompt, les lots déjà enregistrés restent disponibles et la reprise réutilise leurs placements. Le dernier match annoncé et le rang de référence avancent ensemble après confirmation de l’envoi Discord.
 
-Autorise le bot à joindre des fichiers pour afficher les cartes. Si cette permission manque, le bot tente un envoi texte. Avant l’envoi, le bot enregistre le récap dans `trackertft.pending_recap`, y compris les données nécessaires pour redessiner la carte après redémarrage. Si le salon est absent ou Discord indisponible, le bot réessaie automatiquement avec un délai croissant. Les récaps en attente sont traités en priorité, même si la clé Riot manque. Les anciens récaps restent lisibles sans image.
+La migration automatique autorise les valeurs manquantes dans `trackertft_stats.dmg`. Le catalogue et les images passent par `ddragon.leagueoflegends.com`, sans jeton Riot, avec un cache mémoire et un délai limité. Le bot privilégie le patch du match. Si Riot n’indique aucune version exploitable, il utilise une archive pour les sets 16 à 18 ou la version actuelle. Pour l’avatar, Marin réutilise l’identifiant présent dans la partie ou interroge le profil TFT du seul compte suivi. Il conserve l’identifiant obtenu pendant six heures en mémoire.
+
+Autorise le bot à joindre des fichiers pour afficher les cartes. Si cette permission manque ou que le rendu échoue, le bot tente un envoi texte avec les objets et le classement. Avant l’envoi, le bot enregistre le récap dans `trackertft.pending_recap`, avec les références des images et les libellés nécessaires pour redessiner la carte après redémarrage. Si le salon est absent ou Discord indisponible, le bot réessaie automatiquement avec un délai croissant. Les récaps en attente sont traités en priorité, même si la clé Riot manque. Les anciens récaps restent lisibles sans image.
 
 Les tests hors ligne sont dans `tests/test_tft_accounts.py`. Pour les tests PostgreSQL, configure `TFT_TEST_DATABASE_URL` vers une base de test dédiée nommée `tft_test`, puis exécute `python -m pytest -q tests/test_tft_accounts.py`.
