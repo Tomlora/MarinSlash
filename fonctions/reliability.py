@@ -19,6 +19,8 @@ ERRORS = {
     "permission": "accès Discord refusé ou destination introuvable",
     "rate": "quota Riot atteint",
     "discord": "envoi Discord en échec",
+    "unavailable": "destination Discord introuvable",
+    "unconfirmed": "confirmation Discord absente",
     "riot": "API Riot indisponible ou réponse invalide",
     "db": "opération PostgreSQL en échec",
     "other": "synchronisation en échec",

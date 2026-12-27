@@ -237,6 +237,14 @@ def test_riot_trace_distinguishes_http_errors_and_preserves_spectator_404(status
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("code", ["unavailable", "unconfirmed"])
+def test_fantasy_notice_failure_preserves_delivery_code(code):
+    # La file des notifications enregistre str(exc) pour les envois à reprendre.
+    error = reliable.Incident(code)
+    assert str(error) == reliable.error_code(error, pending=True) == code
+    assert reliable.describe_error(error).startswith(f"{code} · ")
+
+
 def test_logs_do_not_include_unsanitized_text_or_confuse_discord_and_riot():
     import aiohttp
     limited = reliable.Incident("rate", status=429, rate_type="secret")
