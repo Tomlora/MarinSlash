@@ -112,7 +112,12 @@ def test_lookup_and_scopes(db):
     assert p.positions == [8, 3, 1] and p.tft_rank == "Gold I · 70 LP"
     with db.begin() as conn:
         conn.exec_driver_sql("UPDATE channels_module SET league_tft=false")
-    assert not data.read(db, 7, 11).players[0].tft
+        conn.exec_driver_sql("""
+            CREATE TEMP TABLE records_preferences(discord bigint,show_season boolean,show_alltime boolean);
+            INSERT INTO records_preferences VALUES (11,false,false)
+        """)
+    hidden = data.read(db, 7, 11).players[0]
+    assert not hidden.tft and hidden.records == 0
 
 
 def test_discord_profile_and_private_buttons(cog, db, monkeypatch):
@@ -165,3 +170,112 @@ def test_rivalry(cog, db, monkeypatch):
     assert "Secret" not in str(ctx.send.call_args.kwargs["embeds"].to_dict())
     with Image.open(ctx.send.call_args.kwargs["file"].file) as image:
         assert image.size == (1100, 480)
+
+
+@pytest.fixture
+def digest(db, monkeypatch):
+    monkeypatch.setitem(sys.modules, "fonctions.gestion_bdd", NS(engine=db))
+    module = importlib.import_module("cogs.weekly")
+    yield module
+    sys.modules.pop("cogs.weekly", None)
+
+
+def test_period_dst_and_new_year():
+    from fonctions.weekly import period, PARIS
+
+    for at, hours in [("2027-03-29T10:00:00+02:00", 167), ("2027-11-01T10:00:00+01:00", 169),
+                      ("2027-01-04T10:00:00+01:00", 168)]:
+        now = datetime.fromisoformat(at)
+        start, end = period(now)
+        assert end-start == timedelta(hours=hours)
+        assert start.astimezone(PARIS).hour == end.astimezone(PARIS).hour == 9
+        assert period(now, 2)[1] == start
+
+
+def test_weekly_summary(digest, db):
+    from fonctions import weekly
+    from PIL import Image
+
+    window = (NOW-timedelta(days=7), NOW)
+    info = data.read(db, 7, None, None, window=window)
+    assert [b.name for b in info.boards] == ["Test"]
+    a, b = weekly.active(info)
+    assert a.positions == [3, 1]
+    assert info.change(a) == 38
+    assert len(a.games) == 2 and a.wins == 2
+    assert not weekly.best_duo([a, b])
+    b.games = a.games
+    assert weekly.best_duo([a, b])[1] == [True, True]
+    a.tft.append(NS(top=1, match_id="c"))
+    info.boards[0].rounds.append((NS(starts_at=window[0], games=1, closed=False), [((11,50), (12,60))]))
+    rows = weekly.highlights(info, window[0], str)
+    assert ("Fantasy · Test", "12", "60.00 pts · provisoire") in rows
+    assert any("TFT" in row[0] for row in rows)
+    assert len(digest.details(info, window).fields) == 2
+    args = asyncio.run(digest.report(None, 7, window))
+    assert "Secret" not in str(args["embeds"].to_dict())
+    with Image.open(args["file"].file) as image:
+        assert image.width == 1180
+    info.players = [data.Player(i, i, str(i), games=a.games) for i in range(26)]
+    for page, size in enumerate((25, 1)):
+        controls = digest.selectors(info, window, page)
+        assert len(controls[0].components[0].options) == size
+    with db.begin() as conn:
+        conn.execute(text("""
+            UPDATE fantasy.league SET status='registration';
+            INSERT INTO fantasy.season_archive(season_id,summary)
+            SELECT id,jsonb_build_object('weekly',jsonb_build_object(:stamp,'[[11,50],[12,60]]'::jsonb))
+            FROM fantasy.season
+        """), dict(stamp=str(int(window[0].timestamp()))))
+    archived = data.read(db, 7, None, None, window=window)
+    assert weekly.fantasy_leaders(archived,window[0],str) == [("Fantasy · Test","12","60.00 pts")]
+    with db.begin() as conn:
+        conn.exec_driver_sql("ALTER TABLE trackertft_stats DROP COLUMN played_at")
+    with pytest.raises(data.CommunityError, match="préparation"):
+        data.read(db, 7, None, None, window=window)
+
+
+def test_weekly_schedule_and_delivery(db, digest):
+    from fonctions import weekly
+
+    with db.begin() as conn:
+        assert not conn.scalar(text("SELECT to_regclass('community_weekly')"))
+    weekly.prepare(db)
+    try:
+        weekly.prepare(db)
+        weekly.configure(db, 7, 123)
+        end = NOW - timedelta(hours=2)
+        assert weekly.claim(db, end) is None  # inscription après l’échéance
+        with db.begin() as conn:
+            conn.execute(text("UPDATE community_weekly SET enabled_at=now()-interval '10 days'"))
+        assert weekly.claim(db, NOW) is None  # pas avant 10 h
+        first = weekly.claim(db, end)
+        assert weekly.reserved(db, first)
+        assert weekly.claim(db, end) is None
+        channel = NS(guild=NS(id=7), send=AsyncMock(side_effect=RuntimeError("discord")))
+        obj = NS(bot=NS(fetch_channel=AsyncMock(return_value=channel)))
+        window = (end - timedelta(days=7), end)
+        with pytest.raises(RuntimeError, match="discord"):
+            asyncio.run(digest.Weekly.publish_one(obj, first, window))
+        with db.begin() as conn:
+            assert conn.scalar(text("SELECT published_until FROM community_weekly")) is None
+            conn.execute(text("UPDATE community_weekly SET retry_at=now()-interval '1 minute'"))
+        second = weekly.claim(db, end)
+        assert not weekly.reserved(db, first)
+        channel.send = AsyncMock(return_value=NS(id=443))
+        asyncio.run(digest.Weekly.publish_one(obj, second, window))
+        channel.send.assert_awaited_once()
+        assert weekly.claim(db, end) is None
+        with db.begin() as conn:
+            assert conn.scalar(text("SELECT message_id FROM community_weekly")) == 443
+        weekly.configure(db, 7, None)
+        assert weekly.claim(db, end + timedelta(minutes=5)) is None
+    finally:
+        with db.begin() as conn:
+            conn.exec_driver_sql("DROP TABLE community_weekly")
+
+
+def test_weekly_admin(digest):
+    ctx = NS(guild_id=7, author=NS(has_permission=lambda p:False), send=AsyncMock())
+    asyncio.run(digest.Weekly.configure.callback(None, ctx, True))
+    assert "administrateurs" in ctx.send.call_args.args[0]

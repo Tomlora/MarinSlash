@@ -64,6 +64,7 @@ class Snapshot:
     ranks: dict
     boards: list
     end: datetime
+    archived_scores: list = field(default_factory=list)
 
     def change(self, player, days=None):
         """Écart réel entre rangs. Ne pas additionner les LP lors d'une promotion."""
@@ -142,10 +143,20 @@ def _lol(conn, players, season, start, end):
               AND m.season=:season AND m.datetime<:end
         """
     has_records = conn.scalar(text("SELECT to_regclass('match_records')")) is not None
-    records = """(SELECT count(DISTINCT e->>'category')
+    preferences = ""
+    scopes = "e->>'scope' IN ('general','alltime')"
+    if has_records and conn.scalar(text("SELECT to_regclass('records_preferences')")):
+        preferences = """
+            JOIN tracker t ON t.id_compte=r.joueur
+            LEFT JOIN records_preferences pref ON pref.discord::text=t.discord::text
+        """
+        scopes = """((e->>'scope'='general' AND coalesce(pref.show_season,true))
+                   OR (e->>'scope'='alltime' AND coalesce(pref.show_alltime,true)))"""
+    records = f"""(SELECT count(DISTINCT e->>'category')
            FROM match_records r CROSS JOIN LATERAL jsonb_array_elements(r.data->'entries') e
+           {preferences}
            WHERE r.match_id=g.match_id AND r.joueur=g.joueur AND e->>'place'='1'
-             AND e->>'scope' IN ('general','alltime') AND e->>'is_tie'='false')""" if has_records else "0"
+             AND {scopes} AND e->>'is_tie'='false')""" if has_records else "0"
     query = f"""
         WITH dedup AS (
             SELECT DISTINCT ON (joueur, match_id) joueur, match_id, id, season,
@@ -177,6 +188,8 @@ def _tft(conn, players, number, start, end):
         SELECT EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('trackertft_stats')
                       AND attname='played_at' AND NOT attisdropped)
     """)):
+        if start:
+            raise CommunityError("Le suivi TFT est en cours de préparation. Réessaie dans quelques minutes.")
         return
     params = dict(ids=list(players), number=number, start=start, end=end)
     where = ("s.played_at>=:start AND s.played_at<:end" if start else 's."set"=:number')
@@ -196,10 +209,14 @@ def _tft(conn, players, number, start, end):
             player.tft.append(r)
 
 
-def _boards(conn, guild, viewer, owners):
+def _boards(conn, guild, viewer, owners, start):
     # Les bilans publics ne doivent même pas énumérer les ligues sur invitation.
-    if not conn.scalar(text("SELECT to_regclass('fantasy.round_report')")):
-        return []
+    if not conn.scalar(text("""
+        SELECT to_regclass('fantasy.round_report') IS NOT NULL AND EXISTS(
+            SELECT FROM pg_attribute WHERE attrelid=to_regclass('fantasy.league')
+                AND attname='invite_digest' AND NOT attisdropped)
+    """)):
+        return [], []
     boards = []
     leagues = conn.execute(text("""
         SELECT l.id,l.name,l.status,l.scoring_mode,l.invite_digest FROM fantasy.league l
@@ -217,7 +234,18 @@ def _boards(conn, guild, viewer, owners):
                 boards.append(_build(conn, league, _current_season_row(conn, league.id)))
         except FantasyServiceError:
             log.warning("Classement indisponible pour la ligue %s", league.id, exc_info=True)
-    return boards
+    archives = []
+    if start and owners is None:
+        # Les places peuvent avoir changé de propriétaire depuis la fin du split.
+        archives = conn.execute(text("""
+            SELECT l.name, a.summary->'weekly'->:stamp AS scores
+            FROM fantasy.season_archive a JOIN fantasy.season s ON s.id=a.season_id
+            JOIN fantasy.league l ON l.id=s.league_id
+            WHERE l.guild_id=:guild AND l.invite_digest IS NULL AND l.status<>'cancelled'
+              AND a.summary->'weekly'->:stamp IS NOT NULL
+            ORDER BY s.id DESC
+        """), dict(guild=guild, stamp=str(int(start.timestamp())))).all()
+    return boards, archives
 
 
 def read(engine, guild, viewer, targets=(None,), *, window=None, owner=None):
@@ -244,8 +272,8 @@ def read(engine, guild, viewer, targets=(None,), *, window=None, owner=None):
                 for p in players.values():
                     p.tft_rank = "Module désactivé"
         owners = None if targets is None else [p.owner for p in players.values()]
-        boards = _boards(conn, guild, None if window else viewer, owners)
-        return Snapshot(list(players.values()), season, number, ranks, boards, end)
+        boards, archives = _boards(conn, guild, None if window else viewer, owners, start)
+        return Snapshot(list(players.values()), season, number, ranks, boards, end, archives)
 
 
 def lol_summary(p):

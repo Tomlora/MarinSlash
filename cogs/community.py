@@ -109,12 +109,19 @@ class Community(it.Extension):
         try:
             info = await snapshot(ctx, (joueur1, joueur2))
             embed = rivalry.comparison(info)
-            image = await asyncio.to_thread(rivalry.graph, info)
-            kwargs = {}
+            try:
+                image = await asyncio.to_thread(rivalry.graph, info)
+            except Exception:
+                log.exception("Rendu de la courbe des rivaux")
+                image = None
             if image:
                 embed.set_image(url="attachment://rivalite.png")
-                kwargs["file"] = it.File(BytesIO(image), file_name="rivalite.png")
-            await ctx.send(embeds=embed, ephemeral=True, **kwargs)
+                try:
+                    return await ctx.send(embeds=embed, ephemeral=True,
+                                          file=it.File(BytesIO(image), file_name="rivalite.png"))
+                except it.errors.Forbidden:
+                    embed = rivalry.comparison(info)
+            await ctx.send(embeds=embed, ephemeral=True)
         except Exception as exc:
             await error(ctx, exc)
 
