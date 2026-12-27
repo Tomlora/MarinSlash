@@ -5,6 +5,7 @@ Récupération des données de maîtrise, stats par champion, détection de patt
 
 import sys
 import traceback
+from urllib.parse import quote
 import pandas as pd
 import numpy as np
 import aiohttp
@@ -224,48 +225,36 @@ async def detect_duos(session, riot_id, riot_tag, count=10):
 
 
 async def get_spectator_data(puuid, session):
-    """
-    Récupère les données d'une partie en cours.
-    
-    Returns:
-        tuple: (url_opgg, type_queue, id_game, champion_joueur, icon_url) ou None si pas de partie
-    """
+    """Préparer le MP de partie en cours. Hors partie, les cinq valeurs sont vides."""
     from .riot_api import get_spectator, get_version, get_champ_list
     from utils.lol import dict_id_q
-    
-    data = await get_spectator(session, puuid)
 
+    data = await get_spectator(session, puuid)
     if data is None:
         return None, None, None, None, None
+    if not isinstance(data, dict) or not data.get("gameId") or not isinstance(data.get("participants"), list):
+        raise aiohttp.ClientPayloadError("Partie spectateur invalide")
 
-    thisQ = dict_id_q.get(data['gameQueueConfigId'], 'OTHER')
+    participants = sorted(data["participants"], key=lambda p: p.get("teamId", 0))
+    player = next((p for p in participants if p.get("puuid") == puuid), None)
+    if not player:
+        raise aiohttp.ClientPayloadError("Joueur absent de la partie spectateur")
 
-    summonerName = summonerName.lower()
+    mode = dict_id_q.get(data.get("gameQueueConfigId"), data.get("gameMode") or "OTHER")
+    names = (p.get("riotId") or p.get("summonerName") for p in participants)
+    players = ",".join(quote(name, safe="") for name in names if name)
+    url = f"https://www.op.gg/multisearch/euw?summoners={players}" if players else None
 
-    id_game = data['gameId']
-
-    df = pd.DataFrame(data['participants'])
-    df = df.sort_values('teamId')
-
-    df['summonerName'] = df['summonerName'].str.lower()
-
-    version = await get_version(session)
-    current_champ_list = await get_champ_list(session, version)
-
-    champ_dict = {}
-    for key in current_champ_list['data']:
-        row = current_champ_list['data'][key]
-        champ_dict[row['key']] = row['id']
-
-    df['champion'] = df['championId'].astype('str').map(champ_dict)
-
-    champ_joueur = df.loc[df['summonerName'] == summonerName, 'champion'].values[0]
-    id_icon = df.loc[df['summonerName'] == summonerName, 'profileIconId'].values[0]
-    icon = f'https://ddragon.leagueoflegends.com/cdn/{version["n"]["profileicon"]}/img/profileicon/{id_icon}.png'
-
-    df['summonerName'] = df['summonerName'].str.replace(' ', '%20')
-
-    liste_joueurs = ''.join(joueur + ',' for joueur in df['summonerName'].tolist())
-    url = f'https://www.op.gg/multisearch/euw?summoners={liste_joueurs}'
-
-    return url, thisQ, id_game, champ_joueur, icon
+    # Une panne de Data Dragon ne doit pas empêcher les liens vers la partie.
+    icon = champion = None
+    try:
+        version = await get_version(session)
+        if player.get("profileIconId") is not None:
+            icon = (f'https://ddragon.leagueoflegends.com/cdn/{version["n"]["profileicon"]}'
+                    f'/img/profileicon/{player["profileIconId"]}.png')
+        champions = await get_champ_list(session, version)
+        champion = next((c["id"] for c in champions["data"].values()
+                         if str(c["key"]) == str(player.get("championId"))), None)
+    except (aiohttp.ClientError, TimeoutError, KeyError, ValueError):
+        pass
+    return url, mode, data["gameId"], champion, icon

@@ -1,6 +1,5 @@
 import re
 import asyncio
-import sys
 import aiohttp
 import pandas as pd
 import warnings
@@ -9,12 +8,10 @@ from interactions import SlashCommandOption, Extension, SlashContext, slash_comm
 from fonctions.lol_season import resolve_season, season_activity
 from fonctions.channels_discord import verif_module
 from fonctions.permissions import isOwner_slash
-import traceback
-import psycopg2.errors
-from fonctions.gestion_bdd import requete_perso_bdd, lire_bdd_perso, get_tag
+from fonctions.gestion_bdd import requete_perso_bdd, lire_bdd_perso
 from fonctions.autocomplete import autocomplete_riotid
-from fonctions.lol_accounts import set_recap_color
-from fonctions.match.riot_api import getId_with_puuid, get_summonerinfo_by_puuid, get_summoner_by_riot_id
+from fonctions.lol_accounts import guild_account, set_recap_color
+from fonctions.match.riot_api import getId_with_puuid, get_summoner_by_riot_id
 from utils.emoji import emote_rank_discord
 from utils.lol import label_rank, label_tier
 from interactions.ext.paginators import Paginator
@@ -32,12 +29,12 @@ class LolAccount(Extension):
 
 
 
-    @slash_command(name='lol_compte', description='Gère ton compte League of Legends')
+    @slash_command(name='lol_compte', description='Gère le suivi de tes comptes LoL et TFT')
     async def lol_compte(self, ctx: SlashContext):
         pass
 
     @lol_compte.subcommand("add",
-                           sub_cmd_description="Ajoute le joueur au suivi",
+                           sub_cmd_description="Ajoute le joueur au suivi LoL et TFT",
                            options=[
                                SlashCommandOption(name="riot_id",
                                                   description="Nom du joueur",
@@ -53,59 +50,70 @@ class LolAccount(Extension):
                      riot_tag):
 
         await ctx.defer(ephemeral=True)
-        discord_id = int(ctx.author.id)
-        df_banned = lire_bdd_perso(f'''SELECT discord, banned from tracker WHERE discord = '{discord_id}' and banned = true''', index_col=None)
-        
+        if not ctx.guild_id:
+            return await ctx.send("Utilise cette commande sur un serveur Discord.")
+        server_id, discord_id = int(ctx.guild_id), str(ctx.author.id)
+        banned = await asyncio.to_thread(
+            lire_bdd_perso, "SELECT discord FROM tracker WHERE discord = :discord AND banned",
+            index_col=None, params={"discord": discord_id},
+        )
+        if not banned.empty or not await asyncio.to_thread(verif_module, "league_ranked", server_id):
+            return await ctx.send("Module désactivé pour ce serveur ou tu n'as pas l'autorisation.")
+
+        riot_tag = riot_tag.strip().lstrip("#").upper()
+        duplicate = "Ce compte est déjà suivi. Un compte Riot ne peut être inscrit que sur un seul serveur."
+        session = aiohttp.ClientSession()
         try:
-            if verif_module('league_ranked', int(ctx.guild.id)) and df_banned.empty:
-                riot_id = riot_id.lower().replace(' ', '')
-                riot_tag = riot_tag.upper()
-                session = aiohttp.ClientSession()
-                me = await get_summoner_by_riot_id(session, riot_id, riot_tag)
-                puuid = me['puuid']
-                # info_account = await get_summonerinfo_by_puuid(puuid, session)
-                if lire_bdd_perso('SELECT * FROM tracker WHERE puuid = :puuid', params={'puuid': puuid}).empty:
-                    requete_perso_bdd(f'''
-                                    INSERT INTO tracker(index, id, discord, server_id, puuid, riot_id, riot_tagline, id_league) VALUES (:riot_id, :id, :discord, :guilde, :puuid, :riot_id, :riot_tagline, :id_league); 
-                                    ''',
-                                    {'riot_id' : riot_id,
-                                        'id': await getId_with_puuid(puuid, session),
-                                    'discord': int(ctx.author.id),
-                                    'guilde': int(ctx.guild.id),
-                                    'puuid': puuid,
-                                    'riot_id' : riot_id,
-                                    'riot_tagline' : riot_tag,
-                                    'id_league' : 0})
-                    
-                    async with season_activity():
-                        saison = await resolve_season()
-                        requete_perso_bdd(f"""
-                            INSERT INTO suivi_s{saison}(
-                                "index", wins, losses, "LP", tier, rank, serie,
-                                wins_jour, losses_jour, "LP_jour", tier_jour, rank_jour)
-                            SELECT id_compte, 0, 0, 0, 'Non-classe', '0', 0, 0, 0, 0, 'Non-classe', '0'
-                            FROM tracker WHERE puuid = :puuid AND server_id = :server_id;
+            # La clé LoL fournit le PUUID du tracker. TFT résout le sien indépendamment.
+            me = await get_summoner_by_riot_id(session, riot_id.strip(), riot_tag)
+            if not isinstance(me, dict) or not me.get("puuid"):
+                status = me.get("status") if isinstance(me, dict) else None
+                if isinstance(status, dict) and status.get("status_code") == 404:
+                    return await ctx.send("Compte Riot introuvable. Vérifie le pseudo et le tag.")
+                return await ctx.send("Riot est indisponible. Réessaie dans quelques minutes.")
+            puuid = me["puuid"]
+            existing = await asyncio.to_thread(
+                lire_bdd_perso, "SELECT id_compte FROM tracker WHERE puuid = :puuid",
+                index_col=None, params={"puuid": puuid},
+            )
+            if not existing.empty:
+                return await ctx.send(duplicate)
+            last_match = await getId_with_puuid(puuid, session, initial=True)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+            return await ctx.send("Riot est indisponible. Réessaie dans quelques minutes.")
+        finally:
+            await session.close()
 
-                            INSERT INTO ranked_aram_s{saison}(
-                                "index", wins, losses, lp, games, k, d, a, activation,
-                                rank, serie, wins_jour, losses_jour, lp_jour, rank_jour)
-                            SELECT id_compte, 0, 0, 0, 0, 0, 0, 0, true, 'IRON', 0, 0, 0, 0, 'IRON'
-                            FROM tracker WHERE puuid = :puuid AND server_id = :server_id
-                        """, {"puuid": puuid, "server_id": int(ctx.guild.id)})
+        riot_id = (me.get("gameName") or riot_id).lower().replace(" ", "")
+        riot_tag = (me.get("tagLine") or riot_tag).upper()
+        # Publier le compte pour les deux suivis seulement après initialisation de la saison.
+        async with season_activity():
+            saison = await resolve_season()
+            inserted = await asyncio.to_thread(requete_perso_bdd, f"""
+                WITH added AS (
+                    INSERT INTO tracker ("index", id, discord, server_id, puuid, riot_id, riot_tagline, id_league)
+                    VALUES (:riot_id, :id, :discord, :server_id, :puuid, :riot_id, :riot_tagline, 0)
+                    ON CONFLICT DO NOTHING
+                    RETURNING id_compte
+                ), ranked AS (
+                    INSERT INTO suivi_s{saison}(
+                        "index", wins, losses, "LP", tier, rank, serie,
+                        wins_jour, losses_jour, "LP_jour", tier_jour, rank_jour)
+                    SELECT id_compte, 0, 0, 0, 'Non-classe', '0', 0, 0, 0, 0, 'Non-classe', '0'
+                    FROM added
+                )
+                INSERT INTO ranked_aram_s{saison}(
+                    "index", wins, losses, lp, games, k, d, a, activation,
+                    rank, serie, wins_jour, losses_jour, lp_jour, rank_jour)
+                SELECT id_compte, 0, 0, 0, 0, 0, 0, 0, true, 'IRON', 0, 0, 0, 0, 'IRON'
+                FROM added
+            """, {"riot_id": riot_id, "riot_tagline": riot_tag, "puuid": puuid,
+                  "id": last_match, "discord": discord_id, "server_id": server_id},
+                get_row_affected=True)
 
-                    await ctx.send(f"{riot_id} #{riot_tag} a été ajouté avec succès au live-feed!")
-                    await session.close()
-                else:
-                    await ctx.send('Ce compte est déjà inscrit sur ce serveur')
-            else:
-                await ctx.send("Module désactivé pour ce serveur ou tu n'as pas l'autorisation")
-        except Exception:
-            exc_type, exc_value, exc_traceback = sys.exc_info()
-            traceback_details = traceback.format_exception(exc_type, exc_value, exc_traceback)
-            traceback_msg = ''.join(traceback_details)
-            print(traceback_msg)
-            await ctx.send("Oops! Ce joueur n'existe pas ou n'a pas joué depuis très longtemps.")
-            
+        if not inserted:
+            return await ctx.send(duplicate)
+        await ctx.send(f"{riot_id} #{riot_tag} a été ajouté au suivi LoL et TFT.")
 
     @lol_compte.subcommand('mes_parametres',
                            sub_cmd_description='Affiche les paramètres du tracker pour mes comptes')
@@ -150,7 +158,7 @@ class LolAccount(Extension):
                                                   type=interactions.OptionType.STRING,
                                                   required=False),
                                SlashCommandOption(name="tracker_fin",
-                                                  description="Tracker qui affiche le recap de la game en fin de partie",
+                                                  description="Affiche les récaps de fin de partie LoL et TFT",
                                                   type=interactions.OptionType.BOOLEAN,
                                                   required=False),
                                SlashCommandOption(name="tracker_debut",
@@ -183,112 +191,62 @@ class LolAccount(Extension):
                              ranked_aram: bool = None,
                              insights: bool = None,
                              records: bool = None):
-        
-
-        if riot_tag == None:
-            try:
-                riot_tag = get_tag(riot_id)
-            except ValueError:
-                return await ctx.send('Plusieurs comptes avec ce riot_id, merci de préciser le tag')
-
-        riot_id = riot_id.lower().replace(' ', '')
-        riot_tag = riot_tag.upper()
-
         await ctx.defer(ephemeral=False)
-
+        if not ctx.guild_id:
+            return await ctx.send("Utilise cette commande sur un serveur Discord.")
         try:
-            discord_id = int(lire_bdd_perso(f"SELECT discord from public.tracker where riot_id = '{riot_id}' and riot_tagline = '{riot_tag}' ", index_col=None).iloc[0].values[0])
-        except:
-            return await ctx.send('Erreur : Ce compte est introuvable')
+            account = await asyncio.to_thread(guild_account, ctx.guild_id, riot_id, riot_tag)
+        except ValueError as exc:
+            return await ctx.send(str(exc))
 
-        if isOwner_slash(ctx) or discord_id == int(ctx.author.id):
+        is_owner = str(account["discord"]) == str(ctx.author.id)
+        if not is_owner and not await asyncio.to_thread(isOwner_slash, ctx):
+            return await ctx.send("Tu n'as pas l'autorisation de modifier ce compte.")
 
-            if tracker_fin != None:
+        options = {
+            "activation": (tracker_fin, "Suivi de fin de partie LoL et TFT"),
+            "spec_tracker": (tracker_debut, "Suivi de début de partie"),
+            "challenges": (tracker_challenges, "Suivi des challenges"),
+            "insights": (insights, "Insights"),
+            "save_records": (records, "Records"),
+        }
+        changes = {column: value for column, (value, _) in options.items() if value is not None}
+        if not changes and ranked_aram is None:
+            return await ctx.send("Tu dois choisir une option !")
 
-                nb_row = requete_perso_bdd('UPDATE tracker SET activation = :activation WHERE riot_id = :riot_id and riot_tagline = :riot_tag ', {
-                    'activation': tracker_fin, 'riot_id': riot_id, 'riot_tag' : riot_tag}, get_row_affected=True)
-                if nb_row > 0:
-                    if tracker_fin:
-                        await ctx.send('Tracker fin de game activé !')
-                    else:
-                        await ctx.send('Tracker fin de game désactivé !')
-                else:
-                    await ctx.send('Joueur introuvable')
+        # Vérifier à nouveau l’affectation du compte lors de chaque écriture.
+        params = {"account": account["id_compte"], "server": int(ctx.guild_id)}
+        scope = "id_compte = :account AND server_id = :server"
+        if is_owner:
+            scope += " AND discord = :discord"
+            params["discord"] = account["discord"]
+        messages = []
+        if changes:
+            assignments = ", ".join(f"{column} = :{column}" for column in changes)
+            count = await asyncio.to_thread(
+                requete_perso_bdd, f"UPDATE tracker SET {assignments} WHERE {scope}",
+                {**params, **changes}, get_row_affected=True,
+            )
+            if not count:
+                return await ctx.send("Compte introuvable sur ce serveur.")
+            for column, enabled in changes.items():
+                suffix = "s" if column in {"insights", "save_records"} else ""
+                messages.append(f"{options[column][1]} {'activé' if enabled else 'désactivé'}{suffix}")
 
-            if tracker_debut != None:
-
-                nb_row = requete_perso_bdd('UPDATE tracker SET spec_tracker = :activation WHERE riot_id = :riot_id and riot_tagline = :riot_tag', {
-                    'activation': tracker_debut, 'riot_id': riot_id, 'riot_tag' : riot_tag}, get_row_affected=True)
-                if nb_row > 0:
-                    if tracker_debut:
-                        await ctx.send('Tracker debut de game activé !')
-                    else:
-                        await ctx.send('Tracker debut de game désactivé !')
-                else:
-                    await ctx.send('Joueur introuvable')
-
-            if tracker_challenges != None:
-
-                nb_row = requete_perso_bdd('UPDATE tracker SET challenges = :activation WHERE riot_id = :riot_id and riot_tagline = :riot_tag', {
-                    'activation': tracker_challenges, 'riot_id': riot_id, 'riot_tag' : riot_tag}, get_row_affected=True)
-                if nb_row > 0:
-                    if tracker_challenges:
-                        await ctx.send('Tracker challenges activé !')
-                    else:
-                        await ctx.send('Tracker challenges désactivé !')
-                else:
-                    await ctx.send('Joueur introuvable')
-            
-            if ranked_aram != None:
-                async with season_activity():
-                    saison = await resolve_season()
-                    nb_row = requete_perso_bdd(f'UPDATE ranked_aram_s{saison} SET activation = :activation WHERE index = (select id_compte from tracker where riot_id = :riot_id and riot_tagline = :riot_tag)',
-                                                {'activation': ranked_aram, 'riot_id': riot_id, 'riot_tag' : riot_tag}, get_row_affected=True)
-                if nb_row > 0:
-                    if ranked_aram:
-                        await ctx.send('Ranked aram activé')
-                    else:
-                        await ctx.send('Ranked aram désactivé')
-                
-                else:
-                    await ctx.send('Compte introuvable')
-
-            if insights != None:
-
-                nb_row = requete_perso_bdd('UPDATE tracker SET insights = :activation WHERE riot_id = :riot_id and riot_tagline = :riot_tag', {
-                    'activation': insights, 'riot_id': riot_id, 'riot_tag' : riot_tag}, get_row_affected=True)
-                if nb_row > 0:
-                    if insights:
-                        await ctx.send('Insights activé !')
-                    else:
-                        await ctx.send('Insights désactivé !')
-                else:
-                    await ctx.send('Joueur introuvable')
-
-            if records != None:
-
-                nb_row = requete_perso_bdd('UPDATE tracker SET save_records = :activation WHERE riot_id = :riot_id and riot_tagline = :riot_tag', {
-                    'activation': records, 'riot_id': riot_id, 'riot_tag' : riot_tag}, get_row_affected=True)
-                if nb_row > 0:
-                    if records:
-                        await ctx.send('Records activés pour ce compte')
-                    else:
-                        await ctx.send('Records désactivés pour ce compte')
-                else:
-                    await ctx.send('Joueur introuvable')
-
-            if (
-                tracker_fin is None
-                and tracker_debut is None
-                and tracker_challenges is None
-                and insights is None
-                and ranked_aram is None
-                and records is None
-            ):
-                await ctx.send('Tu dois choisir une option !')
-        
-        else:
-            ctx.send("Tu tentes de modifier un compte dont tu n'as pas l'autorisation")
+        if ranked_aram is not None:
+            async with season_activity():
+                saison = await resolve_season()
+                count = await asyncio.to_thread(
+                    requete_perso_bdd,
+                    f'UPDATE ranked_aram_s{saison} SET activation = :activation '
+                    f'WHERE "index" = (SELECT id_compte FROM tracker WHERE {scope})',
+                    {**params, "activation": ranked_aram}, get_row_affected=True,
+                )
+            if count:
+                messages.append(f"Ranked ARAM {'activé' if ranked_aram else 'désactivé'}")
+            else:
+                messages.append("Compte ARAM introuvable sur ce serveur.")
+        await ctx.send("\n".join(messages))
 
     @tracker_config.autocomplete("riot_id")
     async def autocomplete_trackerconfig(self, ctx: interactions.AutocompleteContext):

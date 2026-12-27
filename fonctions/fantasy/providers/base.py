@@ -15,6 +15,7 @@ class ProviderPlayer:
     role: PlayerRole
     team_external_id: str
     competition: Competition
+    substitute: bool = False
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,8 @@ class ProviderMatch:
     team1_external_id: str | None
     team2_external_id: str | None
     status: str = "scheduled"
+    best_of: int | None = None
+    games_expected: int | None = None
 
 
 @dataclass(frozen=True)

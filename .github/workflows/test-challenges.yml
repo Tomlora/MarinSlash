@@ -3,6 +3,16 @@ name: Tests challenges et récaps MatchLoL
 on:
   push:
     paths:
+      - 'fonctions/reliability.py'
+      - 'fonctions/lol_tracking.py'
+      - 'fonctions/match/matchlol_base.py'
+      - 'fonctions/match/save_data.py'
+      - 'fonctions/diagnostic.py'
+      - 'cogs/diagnostic.py'
+      - 'tests/test_reliability.py'
+      - 'tests/test_diagnostic.py'
+      - 'fonctions/fantasy/delivery.sql'
+      - 'fonctions/fantasy/events.py'
       - 'fonctions/challenge_*.py'
       - 'fonctions/gestion_challenge.py'
       - 'fonctions/match_worker.py'
@@ -18,10 +28,29 @@ on:
       - 'cogs/challenges.py'
       - 'cogs/leagueoflegends.py'
       - 'cogs/lol_account.py'
+      - 'cogs/tft*.py'
+      - 'fonctions/tft_accounts.py'
+      - 'fonctions/tft_cards.py'
+      - 'fonctions/tft_stats.py'
+      - 'tests/test_tft_accounts.py'
+      - 'tests/test_lol_tft_registration.py'
+      - 'fonctions/match/riot_api.py'
+      - 'fonctions/match/masteries.py'
+      - 'fonctions/lol_accounts.py'
       - 'tests/test_challenges*.py'
       - '.github/workflows/test-challenges.yml'
   pull_request:
     paths:
+      - 'fonctions/reliability.py'
+      - 'fonctions/lol_tracking.py'
+      - 'fonctions/match/matchlol_base.py'
+      - 'fonctions/match/save_data.py'
+      - 'fonctions/diagnostic.py'
+      - 'cogs/diagnostic.py'
+      - 'tests/test_reliability.py'
+      - 'tests/test_diagnostic.py'
+      - 'fonctions/fantasy/delivery.sql'
+      - 'fonctions/fantasy/events.py'
       - 'fonctions/challenge_*.py'
       - 'fonctions/gestion_challenge.py'
       - 'fonctions/match_worker.py'
@@ -37,6 +66,15 @@ on:
       - 'cogs/challenges.py'
       - 'cogs/leagueoflegends.py'
       - 'cogs/lol_account.py'
+      - 'cogs/tft*.py'
+      - 'fonctions/tft_accounts.py'
+      - 'fonctions/tft_cards.py'
+      - 'fonctions/tft_stats.py'
+      - 'tests/test_tft_accounts.py'
+      - 'tests/test_lol_tft_registration.py'
+      - 'fonctions/match/riot_api.py'
+      - 'fonctions/match/masteries.py'
+      - 'fonctions/lol_accounts.py'
       - 'tests/test_challenges*.py'
       - '.github/workflows/test-challenges.yml'
 
@@ -58,6 +96,9 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
+      RELIABILITY_TEST_DATABASE_URL: postgresql+psycopg2://postgres:test@localhost:5432/reliability_test
+      DIAGNOSTIC_TEST_DATABASE_URL: postgresql+psycopg2://postgres:test@localhost:5432/diagnostic_test
+      TFT_TEST_DATABASE_URL: postgresql+psycopg2://postgres:test@localhost:5432/tft_test
       LOL_SEASON_TEST_DATABASE_URL: postgresql+psycopg2://postgres:test@localhost:5432/season_test
       CHALLENGES_TEST_DATABASE_URL: postgresql+psycopg2://postgres:test@localhost:5432/challenges_test
     steps:
@@ -65,9 +106,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install pytest pandas Pillow matplotlib SQLAlchemy==2.0.4 psycopg2-binary discord-py-interactions==5.13.2 aiohttp
+      - run: python -m pip install pytest "pandas>=2.2,<3" Pillow matplotlib SQLAlchemy==2.0.4 psycopg2-binary discord-py-interactions==5.13.2 aiohttp
       - run: python -m py_compile cogs/challenges.py cogs/leagueoflegends.py cogs/lol_account.py cogs/lol_scoring.py fonctions/gestion_challenge.py fonctions/challenge_progress.py fonctions/challenge_store.py fonctions/challenge_ui.py fonctions/match_worker.py fonctions/match/matchlol.py fonctions/autocomplete.py
       - run: python -m pytest -q tests/test_match_async.py tests/test_challenges.py tests/test_challenges_postgres.py tests/test_match_records_ui.py tests/test_match_records_interactions.py
+      - name: Vérifier la reprise après interruption et les alertes par serveur
+        run: |
+          PGPASSWORD=test createdb -h localhost -U postgres reliability_test
+          PGPASSWORD=test createdb -h localhost -U postgres diagnostic_test
+          python -m pytest -q tests/test_reliability.py tests/test_diagnostic.py
+      - name: Tester le suivi commun LoL et TFT
+        run: |
+          PGPASSWORD=test createdb -h localhost -U postgres tft_test
+          python -m pytest -q tests/test_tft_accounts.py tests/test_lol_tft_registration.py
       - name: Tester les transitions de saison sur une base isolée
         run: |
           PGPASSWORD=test createdb -h localhost -U postgres season_test

@@ -426,7 +426,8 @@ class MatchLolBase:
         - Version du jeu
         - Liste des champions
         """
-        self.session = aiohttp.ClientSession()
+        from fonctions.reliability import riot_trace
+        self.session = aiohttp.ClientSession(trace_configs=[riot_trace("lol")])
 
         # Construction des paramètres de requête
         # index=None et count=None correspondent aux valeurs par défaut de l'API

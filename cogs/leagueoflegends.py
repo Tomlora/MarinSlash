@@ -1,14 +1,15 @@
 from pathlib import Path
+from urllib.parse import quote
 import logging
 from fonctions.match_worker import run_match_job, fetch_rows
-from fonctions import lol_daily
+from fonctions import lol_daily, lol_tracking, reliability
 import sys
 import aiohttp
 import pandas as pd
 import warnings
 import interactions
 from interactions import SlashCommandOption, Extension, SlashContext, listen, slash_command, Task, IntervalTrigger, TimeTrigger
-from utils.params import Version
+from utils.params import Version, api_key_lol
 from fonctions.lol_season import resolve_season, season_activity
 from fonctions.lol_lp import rank_change, unranked
 from utils.emoji import emote_champ_discord, emote_rank_discord, emote_v2
@@ -33,7 +34,7 @@ import pickle
 import asyncio
 import numpy as np
 
-from fonctions.gestion_bdd import (lire_bdd,
+from fonctions.gestion_bdd import (engine, lire_bdd,
                                    sauvegarde_bdd,
                                    get_data_bdd,
                                    requete_perso_bdd,
@@ -41,14 +42,12 @@ from fonctions.gestion_bdd import (lire_bdd,
                                    get_tag)
 
 # Import de la nouvelle classe MatchLol
-from fonctions.match import MatchLol
+from fonctions.match import MatchLol, get_spectator_data
 
 from fonctions.match.riot_api import (
                              get_summoner_by_puuid,
                              get_list_matchs_with_puuid,
-                             getId_with_puuid,
-                             get_league_by_puuid,
-                             get_spectator
+                             get_league_by_puuid
                              )
 
 from fonctions.match.records import top_records, get_id_account_bdd, get_stat_null_rules
@@ -264,7 +263,8 @@ class LeagueofLegends(Extension):
                         affichage=1,
                         check_doublon: bool = True,
                         check_records: bool = True,
-                        capture_challenges: bool = False):
+                        capture_challenges: bool = False,
+                        historical: bool = False):
         # Keep the task alive through cancellation: SQL and file cleanup must finish.
         async def prepare():
             key = riot_id.lower()
@@ -276,6 +276,7 @@ class LeagueofLegends(Extension):
                     sauvegarder, identifiant_game=identifiant_game,
                     guild_id=guild_id, me=me, insights=insights, affichage=affichage,
                     check_doublon=check_doublon, check_records=check_records,
+                    historical=historical,
                 )
                 embed, mode, image_bytes, components, match_id, puuid = result
                 if embed == {}:
@@ -301,8 +302,7 @@ class LeagueofLegends(Extension):
             self._recap_tasks.discard(completed)
             if not completed.cancelled() and (error := completed.exception()) is not None:
                 logging.getLogger(__name__).error(
-                    "MatchLoL failed for account %s", id_compte,
-                    exc_info=(type(error), error, error.__traceback__),
+                    "Échec du récap LoL du compte %s (%s)", id_compte, type(error).__name__,
                 )
 
         task.add_done_callback(finished)
@@ -321,7 +321,7 @@ class LeagueofLegends(Extension):
                         affichage=1,
                         check_doublon: bool = True,
                         check_records: bool = True,
-                        *, image_path: str):
+                        *, image_path: str, historical: bool = False):
         """
         Fonction principale pour afficher les informations d'une partie.
         Utilise la nouvelle architecture modulaire MatchLol.
@@ -342,6 +342,7 @@ class LeagueofLegends(Extension):
             identifiant_game=identifiant_game,
             me=me
         )
+        match_info.historical = historical
 
         try:
             
@@ -349,11 +350,9 @@ class LeagueofLegends(Extension):
             await match_info.get_data_riot()
 
             # Vérification des modes non supportés
-            if match_info.thisQId in [1700, 1820, 1830, 1840, 1900]:  # URF et autres
-                pass
-            else:
-                # 2. Préparation des données de base
-                await match_info.run(save=sauvegarder)
+            if match_info.thisQId in [1700, 1820, 1830, 1840, 1900]:
+                return {}, 'Non pris en charge', None, None, None, None
+            await match_info.run(save=sauvegarder)
                 
 
             @timer
@@ -585,16 +584,6 @@ class LeagueofLegends(Extension):
             #     AND discord = (SELECT tracker.discord FROM tracker WHERE tracker.id_compte = {id_compte})
             # ''')
 
-            discord_id = lire_bdd_perso(f'SELECT tracker.discord FROM tracker where tracker.id_compte = {id_compte}',
-                                        index_col=None,
-                                        format='dict')[0]['discord']
-
-            fichier_all = get_match_data("")
-            fichier = fichier_all[fichier_all['season'] == match_info.season].copy()
-            fichier_joueur = fichier[fichier['discord'] == discord_id].copy()
-
-
-
             # Vérification des doublons
             if check_doublon:
                 df_doublon = lire_bdd_perso(
@@ -606,6 +595,16 @@ class LeagueofLegends(Extension):
 
                 if not df_doublon.empty:
                     return {}, 'Doublon', None, None, None, None
+
+            if historical:
+                # Riot expose le rang actuel, pas celui de chaque partie rattrapée.
+                match_info.thisRank, match_info.thisTier, match_info.thisLP = 'Inconnu', ' ', '0'
+            else:
+                discord_id = lire_bdd_perso(f'SELECT tracker.discord FROM tracker where tracker.id_compte = {id_compte}',
+                                            index_col=None, format='dict')[0]['discord']
+                fichier_all = get_match_data("")
+                fichier = fichier_all[fichier_all['season'] == match_info.season].copy()
+                fichier_joueur = fichier[fichier['discord'] == discord_id].copy()
 
             # Sauvegarde des données
             match_saved = False
@@ -621,9 +620,11 @@ class LeagueofLegends(Extension):
                 ):
                     match_info.persist_match_timeline_fields()
 
-            else:
-                requete_perso_bdd(f'''DELETE from prev_lol WHERE riot_id = '{riot_id.lower()}' and riot_tag = '{riot_tag.upper()}' and match_id = '';
-                                    DELETE from prev_lol_features WHERE riot_id = '{riot_id.lower()}' and riot_tag = '{riot_tag.upper()}' and match_id = '' ''')
+            elif not historical:
+                requete_perso_bdd("""
+                    DELETE FROM prev_lol WHERE riot_id=:name AND riot_tag=:tag AND match_id='';
+                    DELETE FROM prev_lol_features WHERE riot_id=:name AND riot_tag=:tag AND match_id=''
+                """, {"name": riot_id.lower(), "tag": riot_tag.upper()})
 
             if match_info.thisQ in ['RANKED', 'FLEX', 'NORMAL', 'ARAM'] and match_info.thisTime >= 15:
 
@@ -634,6 +635,9 @@ class LeagueofLegends(Extension):
                     await match_info.save_objective_participation_data()
 
                     
+            if historical:
+                return {}, match_info.thisQ, None, None, None, None
+
             # Gestion des modes spéciaux
             if match_info.thisQId == 900:  # URF
                 return {}, 'URF', None, None, None, None
@@ -1353,159 +1357,112 @@ class LeagueofLegends(Extension):
         liste_choix = await autocomplete_riotid(int(ctx.guild.id), ctx.input_text)
         await ctx.send(choices=liste_choix)
 
-    async def printLive(self,
-                        id_compte,
-                        riot_id,
-                        riot_tag,
-                        discord_server_id: chan_discord,
-                        me=None,
-                        identifiant_game=None,
-                        tracker_challenges=False,
-                        session=None,
-                        insights=True,
-                        nbchallenges=0,
-                        banned=False,
-                        check_records=True):
+    async def _sync_account(self, player, session):
+        async def fetch_page(start, size):
+            if not api_key_lol:
+                raise reliability.Incident("key")
+            return await get_list_matchs_with_puuid(
+                session, player.puuid, {"start": start, "count": size, "api_key": api_key_lol}, strict=True,
+            )
 
-        embed, mode_de_jeu, resume, records_button = await self.printInfo(id_compte,
-                                                          riot_id,
-                                                          riot_tag,
-                                                          idgames=0,
-                                                          sauvegarder=True,
-                                                          guild_id=discord_server_id.server_id,
-                                                          identifiant_game=identifiant_game,
-                                                          me=me,
-                                                          insights=insights,
-                                                          affichage=1,
-                                                          check_records=check_records,
-                                                          capture_challenges=tracker_challenges and not banned)
+        async def render(game, me, name, tag, latest):
+            async with season_activity():
+                return await self.printInfo(
+                    player.id_compte, name, tag, idgames=0, sauvegarder=True, guild_id=player.server_id,
+                    identifiant_game=game, me=me, insights=player.insights,
+                    check_records=player.save_records, historical=not latest,
+                    capture_challenges=latest and player.challenges and not player.banned,
+                )
 
-        if not banned:
-            if mode_de_jeu in ['RANKED', 'FLEX']:
-                tracklol = discord_server_id.tracklol
-            elif mode_de_jeu == 'ARENA 2v2':
-                tracklol = discord_server_id.tft
+        async def send(mode, **kwargs):
+            channels = await asyncio.to_thread(chan_discord, int(player.server_id))
+            if mode in ('RANKED', 'FLEX'):
+                destination = channels.tracklol
+            elif mode == 'ARENA 2v2':
+                destination = channels.tft
             else:
-                tracklol = discord_server_id.lol_others
+                destination = channels.lol_others
+            if not destination:
+                raise reliability.Incident("permission")
+            channel = await self.bot.fetch_channel(destination)
+            if not channel or not channel.guild or int(channel.guild.id) != int(player.server_id):
+                raise reliability.Incident("permission")
+            return await channel.send(**kwargs)
 
-            channel_tracklol = await self.bot.fetch_channel(tracklol)
+        last = await lol_tracking.sync(
+            engine, player, fetch_page, lambda: get_summoner_by_puuid(player.puuid, session), render, send,
+        )
+        if last and not player.banned:
+            # La mise à jour des rôles n'invalide pas un récap déjà livré.
+            channels = await asyncio.to_thread(chan_discord, int(player.server_id))
+            async with season_activity():
+                await self.updaterank(player.id_compte, player.riot_id, player.riot_tagline, channels,
+                                      session, player.puuid, player.discord)
+        if player.spec_tracker and (last or not player.spec_send) and not player.banned:
+            try:
+                await self._spectator(player, session, last or str(player.id))
+            except Exception as exc:
+                logging.getLogger(__name__).warning(
+                    "Alerte spectateur LoL indisponible pour le compte %s (%s)",
+                    player.id_compte, type(exc).__name__,
+                )
 
-            if embed != {}:
-                await channel_tracklol.send(embeds=embed, files=resume, components=records_button)
+    async def _spectator(self, player, session, id_last_game):
+        url, mode, game_id, champion, icon = await get_spectator_data(player.puuid, session)
+        if game_id is None or str(game_id) == str(id_last_game).removeprefix("EUW1_"):
+            return
 
+        slug = quote(f'{player.riot_id.replace(" ", "")}-{player.riot_tagline}', safe="")
+        opgg = f"[Partie en cours](https://www.op.gg/summoners/euw/{slug}/ingame)"
+        if url:
+            opgg += f" | [Participants]({url})"
+        embed = interactions.Embed(title=f"{player.riot_id.upper()} · Analyse de la partie en cours")
+        embed.add_field(name="Mode de jeu", value=mode)
+        embed.add_field(name="OP.GG", value=opgg)
+        embed.add_field(name="Porofessor", value=f"[Analyse en direct](https://porofessor.gg/fr/live/euw/{slug})")
+        if champion:
+            embed.add_field(name="Lolalytics", value=f"[{champion}](https://lolalytics.com/lol/{champion.lower()}/build/)")
+        if icon:
+            embed.set_thumbnail(url=icon)
+
+        member = await self.bot.fetch_member(player.discord, player.server_id)
+        if not member:
+            raise reliability.Incident("permission")
+        sent = await member.send(
+            embeds=embed, **reliability.delivery("spectator", player.server_id, player.id_compte, game_id),
+        )
+        if not sent or not sent.id:
+            raise reliability.Incident("discord")
+        await asyncio.to_thread(
+            requete_perso_bdd,
+            "UPDATE tracker SET spec_send = true WHERE id_compte = :id_compte AND puuid = :puuid",
+            {"id_compte": player.id_compte, "puuid": player.puuid},
+        )
 
     @Task.create(IntervalTrigger(minutes=5))
     async def update(self):
         if self._update_lock.locked():
-            print("Update déjà en cours, skip")
             return
-        
         async with self._update_lock:
-            data = (await asyncio.to_thread(fetch_rows,
-                '''SELECT tracker.id_compte, tracker.riot_id, tracker.riot_tagline, tracker.id, tracker.server_id,
-                tracker.spec_tracker, tracker.spec_send, tracker.discord, tracker.puuid, tracker.challenges,
-                tracker.insights, tracker.nb_challenges, tracker.affichage,
-                tracker.banned, tracker.riot_id, tracker.riot_tagline, tracker.save_records
-                                from tracker
-                                INNER JOIN channels_module on tracker.server_id = channels_module.server_id
-                                where tracker.activation = true
-                                and channels_module.league_ranked = true'''
-            ))
-            timeout = aiohttp.ClientTimeout(total=60*5)
-            session = aiohttp.ClientSession(timeout=timeout)
-
-            for id_compte, riot_id, riot_tag, last_game, server_id, tracker_bool, tracker_spec, discord_id, puuid, tracker_challenges, insights, nb_challenges, affichage, banned, riot_id, riot_tagline, check_records in data:
-
-                id_last_game = await getId_with_puuid(puuid, session)
-
-                if str(last_game) != id_last_game:
-                    (await asyncio.to_thread(requete_perso_bdd,
-                        'UPDATE tracker SET id = :id, spec_send = :spec WHERE id_compte = :id_compte',
-                        {'id': id_last_game, 'id_compte': id_compte, 'spec': False}))
-
+            await asyncio.to_thread(lol_tracking.ensure_schema, engine)
+            players = await asyncio.to_thread(fetch_rows, """
+                SELECT t.id_compte, t.riot_id, t.riot_tagline, t.id, t.server_id,
+                       t.spec_tracker, t.spec_send, t.discord, t.puuid, t.challenges,
+                       t.insights, t.banned, t.save_records
+                  FROM tracker t JOIN channels_module m ON t.server_id=m.server_id
+             LEFT JOIN marin_lol_outbox o ON t.id_compte=o.account_id AND t.server_id=o.guild_id
+                 WHERE t.activation AND m.activation AND m.league_ranked
+              ORDER BY (o.payload IS NOT NULL) DESC, t.id_compte
+            """)
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=300),
+                                             trace_configs=[reliability.riot_trace("lol")]) as session:
+                for player in players:
                     try:
-                        me = await get_summoner_by_puuid(puuid, session)
-
-                        if riot_id != me['gameName'].replace(" ", "").lower() or riot_tag != me['tagLine']:
-                            (await asyncio.to_thread(requete_perso_bdd,
-                                'UPDATE tracker SET riot_id = :riot_id, riot_tagline = :riot_tag WHERE id_compte = :id_compte',
-                                {'id_compte': id_compte, 'riot_id': me['gameName'].lower().replace(" ", ""), 'riot_tag': me['tagLine'].upper()},
-                            ))
-                            riot_id = me['gameName'].lower().replace(" ", "")
-                            riot_tag = me['tagLine'].upper()
-
-                    except KeyError:
-                        print(f'Erreur de maj de pseudo {riot_id}')
-                        (await asyncio.to_thread(requete_perso_bdd,
-                            'UPDATE tracker SET id = :id WHERE id_compte = :id_compte',
-                            {'id': last_game, 'id_compte': id_compte}))
-                        continue
-
-                    try:
-                        discord_server_id = (await asyncio.to_thread(chan_discord, int(server_id)))
-
-                        async with season_activity():
-                            await self.printLive(id_compte,
-                                                riot_id,
-                                                riot_tag,
-                                                discord_server_id,
-                                                me,
-                                                identifiant_game=id_last_game,
-                                                tracker_challenges=tracker_challenges,
-                                                session=session,
-                                                insights=insights,
-                                                nbchallenges=nb_challenges,
-                                                banned=banned,
-                                                check_records=check_records)
-
-                            await self.updaterank(id_compte, riot_id, riot_tag, discord_server_id, session, puuid, discord_id)
-                    except TypeError:
-                        (await asyncio.to_thread(requete_perso_bdd,
-                            'UPDATE tracker SET id = :id WHERE id_compte = :id_compte',
-                            {'id': last_game, 'id_compte': id_compte}))
-                        print(f"erreur TypeError {riot_id}")
-                        exc_type, exc_value, exc_traceback = sys.exc_info()
-                        traceback_details = traceback.format_exception(exc_type, exc_value, exc_traceback)
-                        traceback_msg = ''.join(traceback_details)
-                        print(traceback_msg)
-                        continue
-                    except Exception:
-                        print(f"erreur {riot_id}")
-                        exc_type, exc_value, exc_traceback = sys.exc_info()
-                        traceback_details = traceback.format_exception(exc_type, exc_value, exc_traceback)
-                        traceback_msg = ''.join(traceback_details)
-                        print(traceback_msg)
-                        continue
-
-                if tracker_bool and not tracker_spec:
-                    try:
-                        url, gamemode, id_game, champ_joueur, icon = await get_spectator(session, puuid)
-                        url_opgg = f'https://www.op.gg/summoners/euw/{riot_id.replace(" ", "")}-{riot_tagline}/ingame'
-                        league_of_graph = f'https://porofessor.gg/fr/live/euw/{riot_id.replace(" ", "")}-{riot_tagline}'
-
-                        if url is not None:
-                            member = await self.bot.fetch_member(discord_id, server_id)
-
-                            if id_last_game != str(id_game):
-                                embed = interactions.Embed(
-                                    title=f'{riot_id.upper()} : Analyse de la game prête !')
-                                embed.add_field(name='Mode de jeu', value=gamemode)
-                                embed.add_field(name='OPGG', value=f"[General]({url_opgg}) | [Detail]({url}) ")
-                                embed.add_field(name='League of Graph', value=f"[{riot_id.upper()}]({league_of_graph})")
-                                embed.add_field(name='Lolalytics', value=f'[{champ_joueur.capitalize()}](https://lolalytics.com/lol/{champ_joueur}/build/)')
-                                embed.set_thumbnail(url=icon)
-
-                                await member.send(embeds=embed)
-
-                                (await asyncio.to_thread(requete_perso_bdd,
-                                    'UPDATE tracker SET spec_send = :spec WHERE id_compte = :id_compte',
-                                    {'spec': True, 'id_compte': id_compte},
-                                ))
-                    except TypeError:
-                        continue
-                    except Exception:
-                        continue
-            await session.close()
+                        await self._sync_account(player, session)
+                    except Exception as exc:
+                        logging.getLogger(__name__).warning(
+                            "Suivi LoL interrompu pour le compte %s (%s)", player.id_compte, type(exc).__name__,
+                        )
 
     async def update_24h(self):
         async with season_activity():

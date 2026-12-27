@@ -113,19 +113,18 @@ class Settings(Extension):
                    ]
                    )
     async def modifier_modules(self, ctx: SlashContext, parametres, activation):
-
-
-        dict_params = {'lol': ['league_ranked, league_aram'],
-                           'twitter': ['twitter'],
-                           'twitch': ['twitch'],
-                           'tft': ['league_tft'],
-                           'sw': ['summoners_war']}
-
-        params = dict_params[parametres]
-
-        for parametre in params:
-            requete_perso_bdd(f'UPDATE channels_module SET {parametre} = {activation} where server_id = :server_id', {
-                                  'server_id': int(ctx.guild_id)})
+        columns = {
+            "lol": ("league_ranked", "league_aram"),
+            "twitter": ("twitter",),
+            "twitch": ("twitch",),
+            "tft": ("league_tft",),
+            "sw": ("summoners_war",),
+        }
+        assignments = ", ".join(f"{column} = :activation" for column in columns[parametres])
+        await asyncio.to_thread(
+            requete_perso_bdd, f"UPDATE channels_module SET {assignments} WHERE server_id = :server_id",
+            {"server_id": int(ctx.guild_id), "activation": activation},
+        )
 
         await ctx.send(
             f'Les paramètres pour {parametres} ont été modifiés avec succès pour ce serveur.')

@@ -70,9 +70,9 @@ class SaveDataMixin:
             UPDATE tracker SET riot_id= :riot_id, riot_tagline= :riot_tagline where id_compte = :joueur;
             INSERT INTO public.matchs_updated(match_id, joueur, updated)
             VALUES (:match_id, :joueur, true);
-            UPDATE prev_lol SET match_id = :match_id where riot_id = :riot_id and riot_tag = :riot_tagline and match_id = '';
-            UPDATE prev_lol_features SET match_id = :match_id where riot_id = :riot_id and riot_tag = :riot_tagline and match_id = '' ''',
-            self._get_match_params()
+            UPDATE prev_lol SET match_id = :match_id WHERE :link_predictions AND riot_id = :riot_id AND riot_tag = :riot_tagline AND match_id = '';
+            UPDATE prev_lol_features SET match_id = :match_id WHERE :link_predictions AND riot_id = :riot_id AND riot_tag = :riot_tagline AND match_id = '' ''',
+            dict(self._get_match_params(), link_predictions=not getattr(self, "historical", False))
         )
 
     def _get_match_params(self):

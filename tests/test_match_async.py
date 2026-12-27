@@ -8,12 +8,16 @@ import logging
 from pathlib import Path
 import threading
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, Mock
+from urllib.parse import quote
 
 import aiohttp
 import interactions
 import pandas as pd
 from PIL import Image
 from fonctions.lol_season import season_activity
+from fonctions import reliability
+from test_discord_commands import load
 import pytest
 
 
@@ -241,6 +245,48 @@ def test_actual_pipeline_closes_session_on_duplicate_or_error(fail):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("duration", [5, 25])
+def test_historical_recap_keeps_pending_predictions_for_latest_game(duration):
+    writes = []
+
+    class Match:
+        def __init__(self, **kwargs):
+            self.thisTime = duration
+            self.thisQId, self.thisQ = 450, "ARAM"
+            self.last_match = "EUW1_12"
+
+        async def get_data_riot(self):
+            pass
+
+        async def run(self, **kwargs):
+            pass
+
+        async def save_data(self):
+            assert self.historical and self.thisRank == "Inconnu"
+            writes.append("match")
+
+        async def save_scoring_data(self):
+            writes.append("score")
+
+    handler = method("_build_recap", MatchLol=Match, timer=lambda fn: fn,
+                     lire_bdd_perso=lambda *args, **kwargs: pd.DataFrame(),
+                     requete_perso_bdd=lambda *args: pytest.fail("Suppression des prédictions en attente"))
+    result = asyncio.run(handler(None, 1, "player", "EUW", 0, True, image_path="", historical=True))
+    assert result[:2] == ({}, "ARAM")
+    assert writes == (["match", "score"] if duration == 25 else [])
+
+    source = ROOT / "fonctions/match/save_data.py"
+    cls = next(node for node in ast.parse(source.read_text(encoding="utf-8")).body
+               if isinstance(node, ast.ClassDef) and node.name == "SaveDataMixin")
+    insert = next(node for node in cls.body if getattr(node, "name", "") == "_insert_match_data")
+    params = []
+    scope = {"requete_perso_bdd": lambda sql, values: params.append(values["link_predictions"])}
+    exec(compile(ast.Module(body=[insert], type_ignores=[]), str(source), "exec"), scope)
+    for historical in (True, False):
+        scope["_insert_match_data"](SimpleNamespace(_get_match_params=dict, historical=historical))
+    assert params == [False, True]
+
+
 def test_actual_game_does_sql_off_loop_and_sends_on_discord_loop():
     async def scenario():
         main_thread = threading.get_ident()
@@ -285,71 +331,160 @@ def test_actual_game_does_sql_off_loop_and_sends_on_discord_loop():
 def test_actual_live_recap_keeps_routing_and_challenge_capture(mode, channel):
     async def scenario():
         thread = threading.get_ident()
-        buttons = object()
         events = []
+        player = SimpleNamespace(server_id=1, id_compte=2, puuid="puuid", challenges=True, insights=True,
+                                 banned=False, save_records=False, spec_tracker=False, riot_id="player",
+                                 riot_tagline="EUW", discord=3)
 
         async def prepare(*args, **kwargs):
-            assert kwargs["capture_challenges"] is True
+            assert kwargs["capture_challenges"] == (not kwargs["historical"])
             assert kwargs["check_records"] is False
-            return interactions.Embed(title="Match"), mode, "PNG", buttons
+            events.append(kwargs["identifiant_game"])
 
         async def send(**kwargs):
             assert threading.get_ident() == thread
-            assert kwargs["components"] is buttons
+            assert kwargs["components"] == ["buttons"]
             events.append("sent")
 
         async def fetch_channel(value):
             assert value == channel
-            return SimpleNamespace(send=send)
-
-        owner = SimpleNamespace(printInfo=prepare, bot=SimpleNamespace(fetch_channel=fetch_channel))
-        channels = SimpleNamespace(server_id=1, tracklol=10, tft=20, lol_others=30)
-        await method("printLive")(owner, 1, "player", "EUW", channels,
-                                  tracker_challenges=True, check_records=False)
-        assert events == ["sent"]
-
-    asyncio.run(scenario())
-
-
-def test_actual_tracker_tick_moves_sql_off_loop_and_calls_live_recap():
-    async def scenario():
-        thread = threading.get_ident()
-        events = []
-
-        def rows(*args):
-            assert threading.get_ident() != thread
-            return [(1, "player", "EUW", "old", 2, False, False, 3, "puuid",
-                     True, True, 0, 1, False, "player", "EUW", True)]
-
-        def write(*args):
-            assert threading.get_ident() != thread
-            events.append("SQL")
+            return SimpleNamespace(send=send, guild=SimpleNamespace(id=1))
 
         def channels(*args):
             assert threading.get_ident() != thread
-            return object()
+            return SimpleNamespace(server_id=1, tracklol=10, tft=20, lol_others=30)
 
-        async def last_game(*args):
-            return "EUW1_1"
+        async def page(session, puuid, params, strict):
+            assert strict and puuid == "puuid" and params["start"] == 20
+            return ["EUW1_1"]
 
-        async def account(*args):
-            return {"gameName": "player", "tagLine": "EUW"}
-
-        async def live(*args, **kwargs):
-            assert threading.get_ident() == thread
-            assert kwargs["tracker_challenges"] is True
-            assert kwargs["identifiant_game"] == "EUW1_1"
-            events.append("live")
+        async def sync(engine, row, fetch_page, account, render, publish):
+            assert row == player
+            assert await fetch_page(20, 20) == ["EUW1_1"]
+            await render("EUW1_1", {}, "player", "EUW", False)
+            await render("EUW1_2", {}, "player", "EUW", True)
+            await publish(mode, components=["buttons"])
+            return "2"
 
         async def rank(*args):
             events.append("rank")
 
-        owner = SimpleNamespace(_update_lock=asyncio.Lock(), printLive=live, updaterank=rank)
-        handler = method("update", season_activity=season_activity, fetch_rows=rows, requete_perso_bdd=write,
-                         chan_discord=channels, getId_with_puuid=last_game,
-                         get_summoner_by_puuid=account)
-        await handler(owner)
-        assert events == ["SQL", "live", "rank"]
+        owner = SimpleNamespace(printInfo=prepare, bot=SimpleNamespace(fetch_channel=fetch_channel), updaterank=rank)
+        handler = method("_sync_account", season_activity=season_activity, chan_discord=channels,
+                         get_list_matchs_with_puuid=page, api_key_lol="test", engine=None,
+                         lol_tracking=SimpleNamespace(sync=sync))
+        await handler(owner, player, None)
+        assert events == ["EUW1_1", "EUW1_2", "sent", "rank"]
+
+    asyncio.run(scenario())
+
+
+@pytest.fixture
+def spectator(load):
+    import sys
+
+    riot = load("fonctions.match.riot_api")
+    riot.get_version = AsyncMock(return_value={"n": {"profileicon": "16.1"}})
+    riot.get_champ_list = AsyncMock(return_value={"data": {"Lux": {"key": "99", "id": "Lux"}}})
+    sys.modules["utils.lol"].dict_id_q = {420: "RANKED"}
+    masteries = load("fonctions.match.masteries")
+    session = MagicMock()
+    game = {"gameId": 123, "gameQueueConfigId": 420, "participants": [
+        {"puuid": "other", "teamId": 200, "riotId": "Player#NA", "championId": 12},
+        {"puuid": "target", "teamId": 100, "riotId": "My Player#EUW", "championId": 99, "profileIconId": 7},
+    ]}
+    response = Mock(status=200, json=AsyncMock(return_value=game))
+    session.get.return_value.__aenter__.return_value = response
+    member = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=1)))
+    owner = SimpleNamespace(bot=SimpleNamespace(fetch_member=AsyncMock(return_value=member)))
+    player = SimpleNamespace(id_compte=9, server_id=7, puuid="target", discord=42, id="122",
+                             riot_id="player", riot_tagline="EUW", spec_tracker=True, spec_send=False, banned=False)
+    write = Mock()
+    handler = method("_spectator", get_spectator_data=masteries.get_spectator_data,
+                     quote=quote, reliability=reliability, requete_perso_bdd=write)
+    owner._spectator = lambda *args: handler(owner, *args)
+    sync = method("_sync_account", engine=None, lol_tracking=SimpleNamespace(sync=AsyncMock(return_value=None)))
+    return SimpleNamespace(run=lambda: asyncio.run(sync(owner, player, session)), player=player, game=game,
+                           response=response, send=member.send, write=write, riot=riot, bot=owner.bot)
+
+
+def test_spectator_no_game_is_normal(spectator, caplog):
+    spectator.response.status = 404
+    spectator.run()
+    spectator.response.json.assert_not_awaited()
+    spectator.riot.get_version.assert_not_awaited()
+    spectator.bot.fetch_member.assert_not_awaited()
+    spectator.write.assert_not_called()
+    assert not caplog.records
+
+
+def test_spectator_active_game_uses_puuid_and_confirms_dm(spectator, caplog):
+    spectator.run()
+    spectator.bot.fetch_member.assert_awaited_once_with(42, 7)
+    spectator.send.assert_awaited_once()
+    kwargs = spectator.send.await_args.kwargs
+    embed = kwargs["embeds"]
+    assert "My%20Player%23EUW,Player%23NA" in embed.fields[1].value
+    assert "lux/build/" in embed.fields[-1].value and embed.thumbnail.url.endswith("/7.png")
+    assert embed.fields[0].value == "RANKED" and kwargs["enforce_nonce"]
+    assert spectator.write.call_args.args[1] == {"id_compte": 9, "puuid": "target"}
+    assert not caplog.records
+
+
+def test_spectator_ignores_finished_game(spectator, caplog):
+    spectator.player.id = "EUW1_123"
+    spectator.run()
+    spectator.bot.fetch_member.assert_not_awaited()
+    spectator.write.assert_not_called()
+    assert not caplog.records
+
+
+def test_spectator_keeps_links_when_assets_are_missing(spectator):
+    spectator.riot.get_version.side_effect = TimeoutError
+    for participant in spectator.game["participants"]:
+        participant.pop("riotId")
+    spectator.run()
+    embed = spectator.send.await_args.kwargs["embeds"]
+    assert "op.gg" in embed.fields[1].value and len(embed.fields) == 3
+    spectator.write.assert_called_once()
+
+
+@pytest.mark.parametrize("error", ["no_ack", "discord", "riot"])
+def test_spectator_failure_does_not_invalidate_match_tracking(spectator, caplog, error):
+    if error == "riot":
+        spectator.response.status = 503
+        spectator.response.raise_for_status.side_effect = aiohttp.ClientError("secret")
+    elif error == "discord":
+        spectator.send.side_effect = TimeoutError("secret")
+    else:
+        spectator.send.return_value = None
+    spectator.run()
+    spectator.write.assert_not_called()
+    assert "Alerte spectateur LoL" in caplog.text and "secret" not in caplog.text
+    if error == "riot":
+        spectator.send.assert_not_awaited()
+
+
+def test_actual_tracker_tick_moves_sql_off_loop_and_isolates_failures():
+
+    async def scenario():
+        thread = threading.get_ident()
+        attempts = []
+
+        def rows(*args):
+            assert threading.get_ident() != thread
+            return [SimpleNamespace(id_compte=i) for i in (1, 2)]
+
+        async def sync(row, session):
+            attempts.append((row.id_compte, session))
+            if row.id_compte == 1:
+                raise RuntimeError("Riot indisponible")
+
+        owner = SimpleNamespace(_update_lock=asyncio.Lock(), _sync_account=sync)
+        tracking = SimpleNamespace(ensure_schema=lambda engine: None)
+        await method("update", fetch_rows=rows, reliability=reliability, engine=None, lol_tracking=tracking)(owner)
+        assert [i for i, _ in attempts] == [1, 2]
+        assert all(session.closed for _, session in attempts)
 
     asyncio.run(scenario())
 
