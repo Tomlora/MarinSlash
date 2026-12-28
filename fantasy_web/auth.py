@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import secrets
 from dataclasses import dataclass, field
@@ -10,6 +11,8 @@ from urllib.parse import urlencode, urlsplit
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 from interactions.client.errors import HTTPException
+
+LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -134,7 +137,8 @@ class Auth:
         self.sessions.get(request.cookies.get(self.cookie), consume=True)
         key = self.sessions.add(Session(user, guilds))
         response = web.HTTPSeeOther(pending[1])
-        response.del_cookie(self.cookie + "-oauth")
+        # Le navigateur exige Secure et Path=/ même pour supprimer un cookie __Host-.
+        self.set_cookie(response, self.cookie + "-oauth", "", 0)
         self.set_cookie(response, self.cookie, key, self.sessions.ttl)
         raise response
 
@@ -157,18 +161,27 @@ class Auth:
         return self.sessions.get(request.cookies.get(self.cookie))
 
     async def form(self, request, session):
-        if not session or request.headers.get("Origin", self.config.origin) != self.config.origin:
-            raise web.HTTPForbidden(text="Session expirée ou origine invalide.")
+        def refuse(reason, message):
+            # Ne jamais journaliser les cookies, l’URL complète ni les champs du formulaire.
+            LOGGER.warning("Fantasy · POST %s refusé (403) · %s", request.match_info.route.resource.canonical, reason)
+            raise web.HTTPForbidden(text=message)
+
+        if not session:
+            refuse("session absente ou expirée", "Session expirée. Reconnecte-toi.")
+        origin = request.headers.get("Origin")
+        if origin is not None and origin != self.config.origin:
+            refuse("origine nulle" if origin == "null" else "origine différente de FANTASY_WEB_URL",
+                   "Origine du formulaire invalide. Rouvre le site à son adresse officielle et réessaie.")
         if request.content_type != "application/x-www-form-urlencoded":
             raise web.HTTPUnsupportedMediaType()
         form = await request.post()
         if not secrets.compare_digest(session.csrf.encode(), form.get("csrf", "").encode()):
-            raise web.HTTPForbidden(text="Formulaire expiré. Actualise la page.")
+            refuse("jeton CSRF absent ou invalide", "Formulaire expiré. Actualise la page.")
         return form
 
     async def logout(self, request):
         await self.form(request, self.session(request))
         self.sessions.get(request.cookies.get(self.cookie), consume=True)
         response = web.HTTPSeeOther("/")
-        response.del_cookie(self.cookie)
+        self.set_cookie(response, self.cookie, "", 0)
         raise response
