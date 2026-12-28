@@ -3,11 +3,12 @@ import asyncio
 import re
 import socket
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
-from interactions import ChannelType, Permissions
+from interactions import ChannelType, GuildText, Member, Permissions
 
 import test_fantasy_postgres as fixtures
 import test_fantasy_draft_platform as draft_fixtures
@@ -22,6 +23,7 @@ postgres = pytest.mark.skipif(not fixtures.URL, reason="PostgreSQL fantasy_test 
 
 class Guild:
     id, name = 1, "Serveur de test"
+    default_role = SimpleNamespace(permissions=Permissions.VIEW_CHANNEL | Permissions.SEND_MESSAGES)
     channels = (
         SimpleNamespace(id=32, name="annonces", type=ChannelType.GUILD_TEXT),
         SimpleNamespace(id=999, name="privé", type=ChannelType.GUILD_TEXT),
@@ -186,6 +188,88 @@ def test_forms_behind_https_proxy(monkeypatch, caplog):
             assert "origine nulle" in caplog.text and "origine différente" in caplog.text
             assert "jeton CSRF" in caplog.text and "session absente ou expirée" in caplog.text
             assert all(secret not in caplog.text for secret in (token, key, "code=prive", "incorrect"))
+
+    asyncio.run(scenario())
+
+
+@postgres
+def test_management_with_incomplete_discord_cache(monkeypatch, league, caplog):
+    guild = Guild()
+    guild.default_role = None
+    guild.roles = []
+    guild.is_owner = lambda member: member.id == 7
+    guild.fetch_role = AsyncMock(side_effect=asyncio.TimeoutError)
+    bot = SimpleNamespace(cache=SimpleNamespace(get_guild=lambda gid: guild))
+    guild.me = Member(client=bot, id=42, guild_id=1, nick="Marin", bot=True)
+    guild.members[7] = Member(client=bot, id=7, guild_id=1, nick="Atlas")
+    guild.channels = [GuildText(client=bot, id=123, name="annonces", guild_id=1, type=ChannelType.GUILD_TEXT)]
+
+    async def scenario():
+        path = f"/ligues/{league['league_id']}/gestion"
+        async with TestClient(TestServer(site(monkeypatch, guild))) as client:
+            await login(client, 7)
+            body = await page(client, path)
+            assert "Participants" in body and "Gérer les invitations" in body
+            assert "#annonces" not in body and "/fantasy gestion salon" in body
+            assert "Salon actuel indisponible" in body
+            fields = dict(csrf=csrf(body), action="salon", channel="123")
+            assert (await client.post(path, data=fields)).status == 403
+            assert "TimeoutError" in caplog.text
+
+            async def refresh(role_id):
+                assert role_id == guild.id
+                guild.default_role = Guild.default_role
+                return guild.default_role
+
+            guild.fetch_role = AsyncMock(side_effect=refresh)
+            body = await page(client, path)
+            guild.fetch_role.assert_awaited_once()
+            assert 'value="123" selected>#annonces' in body
+            assert (await client.post(path, data=fields)).status == 200
+            guild.fetch_role.assert_awaited_once()
+
+    asyncio.run(scenario())
+
+
+@postgres
+def test_management_skips_only_unverified_channels(monkeypatch, league, caplog):
+    guild = Guild()
+    guild.channels += (
+        SimpleNamespace(id=123, name="confidentiel", type=ChannelType.GUILD_TEXT),
+        SimpleNamespace(id=444, name="vocal", type=ChannelType.GUILD_VOICE),
+    )
+
+    def permissions(channel):
+        if channel.id == 123:
+            raise AttributeError("contenu confidentiel")
+        return int(Permissions.VIEW_CHANNEL | Permissions.SEND_MESSAGES)
+
+    guild.me.channel_permissions = permissions
+
+    async def scenario():
+        path = f"/ligues/{league['league_id']}/gestion"
+        async with TestClient(TestServer(site(monkeypatch, guild))) as client:
+            await login(client, 7)
+            body = await page(client, path)
+            assert "#annonces" in body and "Salon actuel indisponible" in body
+            assert all(name not in body for name in ("#confidentiel", "#privé", "#vocal"))
+            assert "AttributeError" in caplog.text and "confidentiel" not in caplog.text
+            fields = dict(csrf=csrf(body), action="salon")
+            for value in ("123", "444", "999"):
+                assert (await client.post(path, data=dict(fields, channel=value))).status == 403
+            assert (await client.post(path, data=dict(fields, channel=""))).status == 400
+            result = await client.post(path, data=dict(fields, channel="32"))
+            assert 'value="32" selected>#annonces' in await result.text()
+
+            def unavailable(*args):
+                raise RuntimeError("paramètres privés")
+
+            monkeypatch.setattr(views, "page_data", unavailable)
+            result = await client.get(path + "?code=secret")
+            assert result.status == 503
+            assert "GET gestion" in caplog.text and "RuntimeError" in caplog.text
+            assert "__init__.py:" in caplog.text
+            assert "code=secret" not in caplog.text and "paramètres privés" not in caplog.text
 
     asyncio.run(scenario())
 

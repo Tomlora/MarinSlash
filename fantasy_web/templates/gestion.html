@@ -47,7 +47,13 @@
  <aside class="stack">
   <section class="panel"><h2>Annonces de Marin</h2>
     <form method="post">{{ csrf() }}
-    <label>Salon Discord<select name="channel"><option value="0">Désactivées</option>
+    {% if not channels or (channel and channel not in channels) %}
+    <p class="alert warn">{% if channel %}Marin ne peut pas vérifier le salon actuel. Le réglage est conservé.{% else %}Marin n’a trouvé aucun salon où vous pouvez écrire tous les deux.{% endif %}
+    Tu peux aussi utiliser <code>/fantasy gestion salon</code> dans le salon souhaité.</p>
+    {% endif %}
+    <label>Salon Discord<select name="channel" required>
+    {% if channel and channel not in channels %}<option value="" selected disabled>Salon actuel indisponible</option>{% endif %}
+    <option value="0">Désactivées</option>
     {% for id,n in channels.items() %}<option value="{{ id }}" {{ "selected" if id==channel }}>#{{ n }}</option>{% endfor %}</select></label>
     {% if private %}<p>Choisis un salon réservé aux participants de cette ligue privée.</p>{% endif %}
     <button name="action" value="salon">Enregistrer</button>

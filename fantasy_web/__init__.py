@@ -5,6 +5,7 @@ import asyncio
 import logging
 import os
 import re
+import traceback
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -54,6 +55,13 @@ def picture(data):
                         headers={"Content-Disposition": 'inline; filename="marin-fantasy.png"'})
 
 
+def error_location(exc):
+    # Les messages d’erreur peuvent contenir du SQL, des paramètres OAuth ou des données privées.
+    frames = traceback.walk_tb(exc.__traceback__)
+    return " > ".join(f"{Path(frame.f_code.co_filename).name}:{line} {frame.f_code.co_name}"
+                      for frame, line in frames if frame.f_globals.get("__name__", "").startswith("fantasy_web"))
+
+
 @web.middleware
 async def protect(request, handler):
     try:
@@ -67,8 +75,9 @@ async def protect(request, handler):
         response = render("error", message=str(exc))
         response.set_status(400)
     except Exception as exc:
-        # L’URL du callback et les paramètres SQL peuvent contenir des secrets.
-        LOGGER.error("Site Fantasy · %s", type(exc).__name__)
+        view = request.match_info.get("view")
+        route = view if view in PAGES else getattr(request.match_info.route.resource, "canonical", "inconnue")
+        LOGGER.error("Site Fantasy · %s %s · %s · %s", request.method, route, type(exc).__name__, error_location(exc))
         response = render("error", message="Le site est momentanément indisponible. Réessaie dans un instant.")
         response.set_status(503)
     response.headers.update({
@@ -84,14 +93,42 @@ async def protect(request, handler):
     return response
 
 
-def channels_for(guild, member):
-    if not guild.me:
+async def channels_for(bot, guild, member):
+    """Un défaut du cache Discord ne doit bloquer que les salons non vérifiables."""
+    try:
+        marin = guild.me
+        if marin is None:
+            marin = await asyncio.wait_for(guild.fetch_member(bot.user.id, force=True), timeout=3)
+        if not marin or not member:
+            LOGGER.warning("Fantasy · Gestion · membre Discord indisponible")
+            return {}
+        # interactions.py a besoin du rôle @everyone pour calculer les droits de base.
+        if guild.default_role is None:
+            await asyncio.wait_for(guild.fetch_role(guild.id), timeout=3)
+            if guild.default_role is None:
+                LOGGER.warning("Fantasy · Gestion · rôle @everyone indisponible")
+                return {}
+        channels = guild.channels or ()
+    except Exception as exc:
+        LOGGER.warning("Fantasy · Gestion · salons indisponibles · %s · %s", type(exc).__name__, error_location(exc))
         return {}
 
-    def usable(channel):
-        return all(Permissions.VIEW_CHANNEL in p and Permissions.SEND_MESSAGES in p
-                   for p in (member.channel_permissions(channel), guild.me.channel_permissions(channel)))
-    return {int(c.id): c.name for c in guild.channels if c.type == ChannelType.GUILD_TEXT and usable(c)}
+    allowed = {}
+    required = Permissions.VIEW_CHANNEL | Permissions.SEND_MESSAGES
+    first_error = None
+    for channel in channels:
+        try:
+            if channel.type != ChannelType.GUILD_TEXT:
+                continue
+            rights = (member.channel_permissions(channel), marin.channel_permissions(channel))
+            if all(p & required == required for p in rights):
+                allowed[int(channel.id)] = channel.name
+        except Exception as exc:
+            if first_error is None:
+                first_error = (type(exc).__name__, error_location(exc))
+    if first_error:
+        LOGGER.warning("Fantasy · Gestion · droits de salon indisponibles · %s · %s", *first_error)
+    return allowed
 
 
 class Website:
@@ -148,7 +185,9 @@ class Website:
             names[m.discord_user_id] = member.display_name if member else f"Manager · {str(m.discord_user_id)[-4:]}"
         enrolled = user in names
         base = f"/ligues/{lid}/"
-        channels = channels_for(guild, me) if owner and view == "gestion" else {}
+        channels = {}
+        if owner and view == "gestion" and (form is None or form.get("action") == "salon"):
+            channels = await channels_for(self.auth.bot, guild, me)
         if form is not None:
             if not enrolled:
                 raise web.HTTPForbidden(text="Inscris-toi avant de jouer.")
