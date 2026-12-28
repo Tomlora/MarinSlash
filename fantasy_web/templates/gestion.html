@@ -1,0 +1,74 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="grid">
+ <div class="stack">
+  <section class="panel"><h2>Participants</h2><p>{{ "Ligue privée" if private else "Ligue publique" }} · {{ "Classique" if league.scoring_mode=="classic_sum" else "Normalisé" }}</p>
+  {% for u,n in names.items() %}
+   <div class="line"><div class="grow"><strong>{{ n }}</strong>{% if u==league.owner_discord_id %}<small>Propriétaire</small>{% endif %}</div>
+   {% if owner and u!=user %}
+    <details><summary>Gérer</summary>
+     <form method="post">{{ csrf() }}{{ hidden("target",u) }}
+      <label>Action<select name="action"><option value="transferer">Transférer la propriété</option>
+       {% if league.status=="registration" %}<option value="exclure">Exclure de la ligue</option>{% endif %}
+       {% if league.status!="finished" %}<option value="remplacer_manager">Remplacer ce manager</option>{% endif %}</select></label>
+      <label>Identifiant Discord du remplaçant, si besoin<input name="replacement" inputmode="numeric"></label>
+      {{ confirm("Confirmer pour " ~ n) }}<button>Appliquer</button>
+     </form>
+    </details>
+   {% endif %}</div>
+  {% endfor %}
+  {% for u in excluded %}<div class="line">{{ u }}{{ post("reintegrer","Lever l’exclusion",u,"target","ghost") }}</div>{% endfor %}
+  {% if not owner and league.status=="registration" %}
+  <form method="post">{{ csrf() }}{{ confirm("Retirer mon inscription") }}<button class="danger" name="action" value="quitter">Quitter la ligue</button></form>{% endif %}
+  </section>
+  {% if owner and league.status=="active" %}
+  <details class="panel"><summary>Valider ou rouvrir une journée</summary>
+    <form method="post">{{ csrf() }}<label>Journée<input name="number" type="number" min="1" required></label>
+     <div class="actions"><button name="action" value="valider">Valider</button><button name="action" value="rouvrir" class="ghost">Rouvrir</button></div>
+    </form>
+  </details>
+  <details class="panel"><summary>Corriger une statistique</summary>
+   <p><a href="{{ base }}bilan?vue=manches">Retrouver les numéros de manches</a></p>
+   <form method="post">{{ csrf() }}
+    <label>Nº de manche<input name="game" type="number" min="1" required></label>
+    <label>Joueur ou équipe<input name="asset" maxlength="100" required></label>
+    <label>Statistique<select name="field">
+    {% for value,label in {"kills":"Éliminations","deaths":"Morts","assists":"Assistances","cs":"Sbires","triple_kills":"Triplés","quadra_kills":"Quadruplés","penta_kills":"Quintuplés","won":"Victoire","barons":"Barons","dragons":"Dragons","towers":"Tourelles","first_blood":"Premier sang","duration_seconds":"Durée en secondes"}.items() %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+    </select></label>
+    <label>Valeur, oui = 1 et non = 0<input name="value" type="number" min="0" max="100000" required></label>
+    <label>Justification<input name="reason" maxlength="250" required></label>
+    <button name="action" value="corriger">Enregistrer la correction</button>
+   </form>
+  </details>
+  {% endif %}
+  {% include "rules.html" %}
+ </div>
+ {% if owner %}
+ <aside class="stack">
+  <section class="panel"><h2>Annonces de Marin</h2>
+    <form method="post">{{ csrf() }}
+    <label>Salon Discord<select name="channel"><option value="0">Désactivées</option>
+    {% for id,n in channels.items() %}<option value="{{ id }}" {{ "selected" if id==channel }}>#{{ n }}</option>{% endfor %}</select></label>
+    {% if private %}<p>Choisis un salon réservé aux participants de cette ligue privée.</p>{% endif %}
+    <button name="action" value="salon">Enregistrer</button>
+    </form>
+  </section>
+  <details class="panel"><summary>Gérer les invitations</summary>
+   <form method="post">{{ csrf() }}{{ confirm("Modifier les conditions d’accès") }}
+    <div class="actions"><button name="action" value="prive">{{ "Renouveler le code" if private else "Créer un code privé" }}</button>
+    {% if private %}<button class="ghost" name="action" value="public">Rendre publique</button>{% endif %}</div></form>
+  </details>
+  {% if league.status=="finished" %}
+  <section class="panel"><h2>Nouveau split</h2>
+    <form method="post">{{ csrf() }}<label>Nom du split<input name="name" required maxlength="80"></label><button name="action" value="split">Rouvrir les inscriptions</button></form>
+  </section>
+  {% else %}
+  <details class="panel"><summary>Clôture et annulation</summary>
+   {% if league.status=="active" %}<form method="post">{{ csrf() }}{{ confirm("Archiver définitivement la saison") }}<button name="action" value="terminer">Clôturer</button></form>{% endif %}
+   <form method="post">{{ csrf() }}{{ confirm("Annuler définitivement la ligue") }}<button class="danger" name="action" value="supprimer">Annuler la ligue</button></form>
+  </details>
+  {% endif %}
+ </aside>
+ {% endif %}
+</div>
+{% endblock %}

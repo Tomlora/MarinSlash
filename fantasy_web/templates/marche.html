@@ -1,0 +1,27 @@
+{% extends 'base.html' %}
+{% block content %}
+<section class="panel">
+ <div class="row"><h2>Agents libres <small>{{ pool|length }}</small></h2><a href="{{ base }}joueurs">Comparer des joueurs →</a></div>
+ <form class="actions">
+  <input type="search" name="q" aria-label="Nom" value="{{ query.get('q','') }}" placeholder="Joueur ou équipe" maxlength="80">
+  {% for key,label,options in [("role","Tous les postes",roles),("code","Tous les championnats",["LFL","LEC","LCS"])] %}
+  <select name="{{ key }}" aria-label="{{ label }}"><option value="">{{ label }}</option>{% for o in options %}<option {{ 'selected' if query.get(key)==o }} value="{{ o }}">{{ "Équipe" if o=="TEAM" else o }}</option>{% endfor %}</select>
+  {% endfor %}
+  <button class="ghost">Filtrer</button><a href="{{ base }}marche">Tout voir</a>
+ </form>
+ {% for r in pool %}
+ <div class="line">
+  {{ tag(r.code) }}<span class="role">{{ "ÉQUIPE" if r.role=="TEAM" else r.role }}</span>
+  <div class="grow">{% if r.role!="TEAM" %}<a href="{{ base }}joueurs?nom={{ r.name|urlencode }}">{{ r.name }}</a>{% else %}<strong>{{ r.name }}</strong>{% endif %}
+  <small>{{ r.team }}{{ " · Remplaçant" if r.substitute }}</small></div>
+  <details><summary>Recruter</summary>
+   <form method="post">{{ csrf() }}{{ hidden("recruit", r.token) }}
+    <label>Qui libérer pour {{ r.name }} ?<select name="release" required><option value="">Choisir</option>
+    {% for c in mine if c.value[:2]==r.token[:2] %}<option value="{{ c.value }}">{{ c.name }}</option>{% endfor %}</select></label>
+    {{ confirm("Rendre ce choix disponible à tous") }}<button name="action" value="recruter">Valider le recrutement</button>
+   </form>
+  </details>
+ </div>
+ {% else %}<p>Aucun résultat avec ces filtres.</p>{% endfor %}
+</section>
+{% endblock %}

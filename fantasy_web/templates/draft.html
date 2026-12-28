@@ -1,0 +1,89 @@
+{% extends 'base.html' %}
+{% block content %}
+{% set started=league.status=="draft" %}
+{% set web=league.draft_platform=="web" %}
+{% set turn=started and not draft.paused and draft.next_manager and draft.next_manager.discord_user_id==user %}
+{% if started %}
+<section class="panel feature row" data-refresh="{{ 0 if turn and web else 8 }}">
+  <div><span class="kicker">Draft {{ "web" if web else "Discord" }} · Choix {{ draft.completed_picks+1 }}/{{ draft.total_picks }}</span>
+    <h2>{% if draft.paused %}En pause{% elif turn %}À toi de jouer{% elif draft.next_manager %}Au tour de {{ names[draft.next_manager.discord_user_id] }}{% endif %}</h2>
+    {% if not web %}<p>Sur Discord, utilise <code>/fantasy draft_pick</code> pour choisir.</p>{% endif %}
+  </div>
+  {% if draft.deadline %}<strong class="big" data-deadline="{{ draft.deadline.timestamp()|int }}">{{ draft.deadline|date }}</strong>{% endif %}
+  <a class="btn ghost" href="{{ base }}draft">Actualiser</a>
+</section>
+{% elif league.status=="registration" %}
+<section class="panel feature">
+ <h2>{{ "Draft prévue le " ~ (league.draft_at|date) if league.draft_at else "Préparation de la draft" }}</h2>
+ {% if league.draft_at %}<p>{{ "Site web" if web else "Discord" }} · {{ league.draft_seconds }} s par choix</p>{% endif %}
+ <p>Neuf tours en serpent. Choisis huit joueurs et une équipe pro. Tes cinq titulaires doivent représenter au moins deux championnats.</p>
+ {% if owner %}
+ {% if not announcements %}<div class="alert warn">Aucun salon configuré. Marin n’annoncera pas les tours sur Discord. <a href="{{ base }}gestion">Choisir un salon avant la draft →</a></div>{% endif %}
+ <form method="post" class="actions">{{ csrf() }}
+  <label>Interface commune<select name="platform"><option value="web" {{ "selected" if web or not league.draft_at }}>Site web</option><option value="discord" {{ "selected" if league.draft_at and not web }}>Discord</option></select></label>
+  <label>Secondes par choix<input type="number" min="30" max="1800" value="{{ league.draft_seconds }}" name="seconds" required></label>
+  <label>Horaire de Paris<input type="datetime-local" name="date"></label>
+  <button name="action" value="programmer" class="ghost">Programmer</button>
+  <button name="action" value="lancer">Lancer maintenant</button>
+ </form>
+ {% if league.draft_at %}{{ post("deprogrammer","Retirer la programmation","","","ghost") }}{% endif %}
+ <p>Les choix manuels se feront tous au même endroit. <a href="{{ base }}gestion">Configurer le salon des annonces</a></p>
+ {% endif %}
+</section>
+{% else %}<div class="alert">Draft terminée · {{ draft.completed_picks }} choix sur {{ "le site" if web else "Discord" }}. <a href="{{ base }}bilan?vue=draft">Voir les notes →</a></div>{% endif %}
+<div class="grid">
+ <div class="stack">
+ {% if member and league.status in ("registration","draft") %}
+ <section class="panel">
+  <h2>{{ "Choisir un joueur ou une équipe" if turn and web else "Préparer mes choix" }}</h2>
+  <form class="actions"><select name="kind" aria-label="Type"><option value="player">Joueurs</option><option value="team" {{ "selected" if kind=="team" }}>Équipes</option></select>
+   <input type="search" name="q" value="{{ q }}" placeholder="Nom, poste, championnat" maxlength="80" aria-label="Nom, poste ou championnat"><button class="ghost">Filtrer</button>
+  </form>
+  {% for option in options %}
+   <form method="post" class="line">{{ csrf() }}{{ hidden("name",option.value) }}{{ hidden("kind",kind) }}
+    <span class="grow">{{ option.name }}</span>
+    <button class="ghost" name="action" value="ajouter" aria-label="Ajouter {{ option.value }} aux favoris">☆ Favori</button>
+    {% if turn and web %}{{ hidden("draft_id",draft.draft_id) }}{{ hidden("pick",draft.completed_picks+1) }}<button name="action" value="choisir">Choisir</button>{% endif %}
+   </form>
+  {% else %}<p>Aucun choix disponible pour cette recherche.</p>{% endfor %}
+  {% if has_next or page>1 %}
+  <div class="row">
+    {% if page>1 %}<a href="?kind={{ kind }}&amp;q={{ q|urlencode }}&amp;page={{ page-1 }}">← Précédent</a>{% endif %}
+    <span>Page {{ page }}</span>
+    {% if has_next %}<a href="?kind={{ kind }}&amp;q={{ q|urlencode }}&amp;page={{ page+1 }}">Suivant →</a>{% endif %}
+  </div>
+  {% endif %}
+ </section>
+ {% endif %}
+ {% if draft.picks %}
+ <section class="panel"><h2>Historique des choix</h2>
+ {% for p in draft.picks|reverse %}<div class="line"><small>#{{ p.overall_pick }}</small><strong class="grow">{{ p.asset_name }}</strong><span>{{ names[p.discord_user_id] }}</span></div>{% endfor %}
+ </section>
+ {% endif %}
+ </div>
+ <aside class="stack">
+ {% if member and league.status in ("registration","draft") %}
+ <section class="panel"><h2>Mes favoris <small>{{ favorites|length }}/15</small></h2>
+ <p>À la fin du temps imparti, Marin prend le premier choix valide.</p>
+ {% for f in favorites %}
+ <form method="post" class="line">{{ csrf() }}{{ hidden("kind", f.kind) }}{{ hidden("name", f.name) }}
+  <span class="grow">{{ loop.index }} · {{ f.name }}</span><button name="action" value="retirer" class="ghost">Retirer</button>
+ </form>
+ {% endfor %}
+ {% if favorites %}{{ post("vider", "Vider la liste", "", "", "ghost") }}{% endif %}
+ </section>
+ {% endif %}
+ <section class="panel"><h2>Managers</h2>
+ {% for m in league.managers %}<div class="line"><div><strong>{{ m.draft_position or loop.index }} · {{ names[m.discord_user_id] }}</strong>
+ <small>{{ draft.picks|selectattr("manager_id","eq",m.manager_id)|map(attribute="asset_name")|join(" · ") }}</small></div></div>{% endfor %}
+ </section>
+ {% if owner and started %}
+ <section class="panel"><h3>Gérer la draft</h3>
+ {{ post("reprendre" if draft.paused else "pause","Reprendre" if draft.paused else "Mettre en pause") }}
+ <details><summary>Annuler la draft</summary><form method="post">{{ csrf() }}{{ confirm("Effacer tous les choix et rouvrir les inscriptions") }}
+ <button class="danger" name="action" value="annuler">Annuler la draft</button></form></details>
+ </section>
+ {% endif %}
+ </aside>
+</div>
+{% endblock %}

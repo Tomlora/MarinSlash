@@ -1,0 +1,16 @@
+{% extends 'base.html' %}
+{% block content %}
+<section class="hero row">
+  <div>
+    <div class="kicker">League of Legends &nbsp; / &nbsp; Saison 2027</div>
+    <h1>Marin<br><em>Fantasy</em></h1>
+    <p>Compose ton équipe, négocie tes échanges et affronte les managers de ton serveur chaque semaine.</p>
+    <div class="actions">
+      <a class="btn" href="/connexion{% if lid %}?ligue={{ lid }}&amp;vue={{ view }}{% endif %}">Connexion avec Discord <span>↗</span></a>
+      <a class="btn ghost" href="/demo">Voir une démo</a>
+    </div>
+    <small>Un seul effectif, sur le site et sur Discord.</small>
+  </div>
+  <img src="/static/coupe.svg" alt="" width="420" height="420">
+</section>
+{% endblock %}

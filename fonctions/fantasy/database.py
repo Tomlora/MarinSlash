@@ -79,6 +79,7 @@ REQUIRED_SCHEMA_COLUMNS = {
     "league": {
         "draft_at",
         "draft_seconds",
+        "draft_platform",
         "invite_digest",
         "channel_id",
         "announcements_enabled",
@@ -188,6 +189,10 @@ def prepare_season() -> None:
             )
         if not connection.execute(text("SELECT 1 FROM fantasy.operation_version WHERE version=4")).scalar():
             connection.exec_driver_sql(Path(__file__).with_name("delivery.sql").read_text(encoding="utf-8"))
+        if not connection.execute(text("SELECT 1 FROM fantasy.operation_version WHERE version=5")).scalar():
+            connection.exec_driver_sql(
+                Path(__file__).with_name("draft_platform.sql").read_text(encoding="utf-8")
+            )
 
 
 def schema_is_ready() -> bool:

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
+from datetime import datetime
 from secrets import SystemRandom, compare_digest
 from hashlib import sha256
 from .journal import record
@@ -38,6 +40,9 @@ class LeagueView:
     season_id: int
     season_name: str
     managers: tuple[ManagerView, ...]
+    draft_platform: str = "discord"
+    draft_at: datetime | None = None
+    draft_seconds: int = 120
 
 
 @dataclass(frozen=True)
@@ -83,7 +88,8 @@ def _league_row(connection: Connection, league_id: int, guild_id: int, *, for_up
     row = connection.execute(
         text(
             """
-            SELECT id, guild_id, name, owner_discord_id, status, scoring_mode, max_managers, channel_id, invite_digest,draft_at,draft_seconds,announcements_enabled
+            SELECT id, guild_id, name, owner_discord_id, status, scoring_mode, max_managers,
+                   channel_id, invite_digest, draft_at, draft_seconds, draft_platform, announcements_enabled
             FROM fantasy.league
             WHERE id = :league_id AND guild_id = :guild_id
             """
@@ -290,23 +296,30 @@ def join_league(*, league_id: int, guild_id: int, discord_user_id: int, code=Non
     return get_league(league_id=league_id, guild_id=guild_id)
 
 
+def _league_view(league, season, managers) -> LeagueView:
+    return LeagueView(
+        league_id=int(league.id),
+        name=str(league.name),
+        status=str(league.status),
+        owner_discord_id=int(league.owner_discord_id),
+        scoring_mode=str(league.scoring_mode),
+        max_managers=int(league.max_managers),
+        season_id=int(season.id),
+        season_name=str(season.name),
+        managers=managers,
+        draft_platform=league.draft_platform,
+        draft_at=league.draft_at,
+        draft_seconds=league.draft_seconds,
+    )
+
+
 def get_league(*, league_id: int, guild_id: int, viewer=None) -> LeagueView:
     with get_engine().connect() as connection:
         league = _league_row(connection, league_id, guild_id)
         check_view(connection, league, viewer)
         season = _current_season_row(connection, league_id)
         managers = _manager_views(_manager_rows(connection, league_id))
-        return LeagueView(
-            league_id=int(league.id),
-            name=str(league.name),
-            status=str(league.status),
-            owner_discord_id=int(league.owner_discord_id),
-            scoring_mode=str(league.scoring_mode),
-            max_managers=int(league.max_managers),
-            season_id=int(season.id),
-            season_name=str(season.name),
-            managers=managers,
-        )
+        return _league_view(league, season, managers)
 
 
 def check_draft_pool(connection: Connection, managers: int) -> None:
@@ -349,6 +362,16 @@ def check_draft_pool(connection: Connection, managers: int) -> None:
         )
 
 
+def draft_destination(platform: str, league_id: int) -> str:
+    if platform == "discord":
+        return "sur Discord avec `/fantasy draft_pick`"
+    if platform == "web":
+        origin = os.getenv("FANTASY_WEB_URL", "").strip().rstrip("/")
+        link = f" <{origin}/ligues/{league_id}/draft>" if origin else ""
+        return "sur le site Fantasy" + link
+    raise FantasyServiceError("Choisis Discord ou le site Fantasy pour la draft.")
+
+
 def start_draft(
     *,
     league_id: int,
@@ -357,20 +380,29 @@ def start_draft(
     seconds: int = 120,
     channel_id=None,
     scheduled=None,
+    platform: str = "discord",
 ) -> DraftBoardView:
-    if not 30 <= seconds <= 1800:
-        raise FantasyServiceError("Durée attendue entre 30 et 1 800 secondes.")
     with transaction() as connection:
         league = _league_row(connection, league_id, guild_id, for_update=True)
-        if scheduled is not None and (
-            league.draft_at != scheduled
-            or scheduled > connection.execute(text("SELECT clock_timestamp()")).scalar_one()
-        ):
-            raise FantasyServiceError("Programmation modifiée.")
         if int(league.owner_discord_id) != int(requester_discord_id):
             raise FantasyServiceError("Seul le créateur de la Fantasy peut lancer le draft.")
         if league.status != "registration":
             raise FantasyServiceError("Cette Fantasy n'est plus en phase d'inscription.")
+        if scheduled is not None:
+            if league.draft_at != scheduled or scheduled > connection.execute(
+                text("SELECT clock_timestamp()")
+            ).scalar_one():
+                raise FantasyServiceError("Programmation modifiée.")
+            # Relire les réglages sous le verrou, même en cas de reprogrammation à heure identique.
+            platform, seconds = league.draft_platform, league.draft_seconds
+        elif league.draft_at and platform != league.draft_platform:
+            raise FantasyServiceError(
+                f"Draft prévue {draft_destination(league.draft_platform, league_id)}. "
+                "Modifie ou retire la programmation avant de changer d’interface."
+            )
+        if not 30 <= seconds <= 1800:
+            raise FantasyServiceError("Durée attendue entre 30 et 1 800 secondes.")
+        destination = draft_destination(platform, league_id)
 
         season = _current_season_row(connection, league_id)
         managers = list(_manager_rows(connection, league_id, for_update=True))
@@ -423,9 +455,10 @@ def start_draft(
             raise FantasyServiceError("Un draft a déjà été lancé pour cette saison.")
 
         connection.execute(
-            text("""UPDATE fantasy.league SET status='draft',draft_at=NULL,channel_id=CASE WHEN announcements_enabled
+            text("""UPDATE fantasy.league SET status='draft',draft_at=NULL,draft_platform=:platform,
+                     draft_seconds=:seconds,channel_id=CASE WHEN announcements_enabled
                      THEN coalesce(channel_id,CASE WHEN invite_digest IS NULL THEN CAST(:channel AS bigint) END) END WHERE id=:id"""),
-            {"id": league_id, "channel": channel_id},
+            dict(id=league_id, channel=channel_id, platform=platform, seconds=seconds),
         )
         connection.execute(
             text("""
@@ -447,6 +480,7 @@ def start_draft(
             shuffled[0].discord_user_id,
             1,
             "🐍 Draft lancé · " + " → ".join(f"<@{m.discord_user_id}>" for m in shuffled),
+            destination=destination,
         )
 
     return get_draft_board(league_id=league_id, guild_id=guild_id)
@@ -701,7 +735,7 @@ def _materialize_rosters(connection: Connection, season_id: int, draft_id: int) 
             )
 
 
-def _announce_turn(conn, season, user, number, message):
+def _announce_turn(conn, season, user, number, message, *, destination):
     conn.execute(
         text("""
         INSERT INTO fantasy.notice (season_id,event_key,channel_id,body,expires_at)
@@ -716,7 +750,7 @@ def _announce_turn(conn, season, user, number, message):
             next_attempt=now(), delivered_at=NULL, message_id=NULL,
             attempt_count=0, last_error=NULL, failed_at=NULL
     """),
-        dict(season=season, number=number, body=f"{message} · choix nº {number} pour <@{user}>"),
+        dict(season=season, number=number, body=f"{message} · choix nº {number} pour <@{user}> {destination}"),
     )
 
 
@@ -776,6 +810,9 @@ def pick_asset(
     discord_user_id: int,
     asset_type: str,
     asset_name: str,
+    platform: str = "discord",
+    expected_draft_id: int | None = None,
+    expected_pick: int | None = None,
     _due_draft: int | None = None,
 ) -> PickResult:
     asset_type = str(asset_type).lower().strip()
@@ -790,6 +827,9 @@ def pick_asset(
                 check_view(connection, league, discord_user_id)
             if league.status != "draft":
                 raise FantasyServiceError("Aucun draft n'est actuellement actif pour cette Fantasy.")
+            destination = draft_destination(league.draft_platform, league.id)
+            if _due_draft is None and league.draft_platform != platform:
+                raise FantasyServiceError(f"Pour cette draft, les choix se font uniquement {destination}.")
 
             season = _current_season_row(connection, league_id)
             draft = connection.execute(
@@ -805,6 +845,8 @@ def pick_asset(
             ).first()
             if draft is None or draft.status != "active":
                 raise FantasyServiceError("Le draft n'est pas actif.")
+            if expected_draft_id is not None and expected_draft_id != draft.id:
+                raise FantasyServiceError("La draft a changé. Actualise le tableau.")
 
             if draft.paused:
                 raise FantasyServiceError("Le draft est en pause.")
@@ -831,6 +873,8 @@ def pick_asset(
                 raise FantasyServiceError("Le draft est déjà terminé.")
 
             overall_pick = completed_picks + 1
+            if expected_pick is not None and expected_pick != overall_pick:
+                raise FantasyServiceError("Ce tour est terminé. Actualise le tableau.")
             expected_manager_id = manager_for_pick(manager_ids, overall_pick, rounds=ROUNDS)
             expected_manager = next(
                 manager for manager in ordered_managers if manager.manager_id == expected_manager_id
@@ -990,6 +1034,7 @@ def pick_asset(
                     next_user.discord_user_id,
                     overall_pick + 1,
                     f"{label} de <@{expected_manager.discord_user_id}> · {asset_display_name}",
+                    destination=destination,
                 )
             pick_view = PickView(
                 overall_pick=overall_pick,
@@ -1023,11 +1068,12 @@ def list_leagues(guild_id, user):
         ).all()
 
 
-def available_assets(league_id, guild_id, asset_type, search, viewer=None):
+def available_assets(league_id, guild_id, asset_type, search, viewer=None, *,
+                     preparing=False, limit=25, offset=0):
     with get_engine().connect() as conn:
         league = _league_row(conn, league_id, guild_id)
         check_view(conn, league, viewer)
-        if league.status != "draft":
+        if league.status != "draft" and not (preparing and league.status == "registration"):
             return []
         season = _current_season_row(conn, league_id)
         rows = conn.execute(
@@ -1047,9 +1093,10 @@ def available_assets(league_id, guild_id, asset_type, search, viewer=None):
                 WHERE :kind='team' AND t.active AND NOT EXISTS (SELECT 1 FROM picks WHERE team_id=t.id)
             )
             SELECT * FROM pool WHERE position(lower(:search) in lower(name||' '||detail||' '||competition_code))>0
-            ORDER BY position(lower(:search) in lower(name))=1 DESC, name LIMIT 25
+            ORDER BY position(lower(:search) in lower(name))=1 DESC, name, detail
+            LIMIT :limit OFFSET :offset
         """),
-            dict(kind=asset_type, season=season.id, search=search),
+            dict(kind=asset_type, season=season.id, search=search, limit=limit, offset=offset),
         )
         return [
             {"name": f"{r.name} · {r.detail} · {r.competition_code}"[:100], "value": r.name}
@@ -1065,17 +1112,7 @@ def get_draft_board(*, league_id: int, guild_id: int, viewer=None) -> DraftBoard
         season = _current_season_row(connection, league_id)
         manager_rows = _manager_rows(connection, league_id)
         managers = _manager_views(manager_rows)
-        league = LeagueView(
-            league_id=int(league_row.id),
-            name=str(league_row.name),
-            status=str(league_row.status),
-            owner_discord_id=int(league_row.owner_discord_id),
-            scoring_mode=str(league_row.scoring_mode),
-            max_managers=int(league_row.max_managers),
-            season_id=int(season.id),
-            season_name=str(season.name),
-            managers=managers,
-        )
+        league = _league_view(league_row, season, managers)
 
         draft = connection.execute(
             text(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -178,13 +179,18 @@ def propose(*, league_id, guild_id, discord_user_id, recipient, offered, request
         )
         _time(conn, week.deadline)
         offer = Offer(trade, _name(x), _name(y), week.deadline)
+        origin = os.getenv("FANTASY_WEB_URL", "").strip().rstrip("/")
+        servers = {g.strip() for g in os.getenv("FANTASY_WEB_GUILDS", "").split(",")}
+        link = ""
+        if origin and str(guild_id) in servers:
+            link = f"\n[Voir mes offres sur le site]({origin}/ligues/{league_id}/echanges)"
         inbox(
             conn,
             season.id,
             f"offer:{trade}",
             f"{offer.details(league_id, discord_user_id, recipient)}\n"
             f"Sur le serveur d’origine, utilise `/fantasy echange accepter "
-            f"league_id:{league_id} offre:{trade}` ou `/fantasy echange refuser`.",
+            f"league_id:{league_id} offre:{trade}` ou `/fantasy echange refuser`.{link}",
             recipient,
             expires=week.deadline,
         )

@@ -1,0 +1,36 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="grid">
+ <div class="stack">
+ <section class="panel"><h2>Offres en cours</h2>
+ {% for t in pending %}
+   <div class="entry"><span class="kicker">Nº {{ t.id }} · Limite le {{ t.locks_at|date }}</span>
+    <h3>{{ names[t.sender] }} propose {{ t.offered }} contre {{ t.requested }} de {{ names[t.recipient] }}</h3>
+    <form method="post" class="actions">{{ csrf() }}{{ hidden("trade_id",t.id) }}
+    {% if t.recipient==user %}<button name="action" value="accepted">Accepter</button><button name="action" value="declined" class="ghost">Refuser</button>
+    {% else %}<button name="action" value="cancelled" class="ghost">Retirer l’offre</button>{% endif %}
+    </form>
+   </div>
+ {% else %}<p>Aucune offre en attente sur cette page.</p>{% endfor %}
+ </section>
+ <section class="panel"><h2>Échanges conclus</h2>
+ {% for t in history %}<div class="line"><div><strong>{{ t.offered }} ↔ {{ t.requested }}</strong>
+   <small>{{ names.get(t.sender,"Ancien manager") }} et {{ names.get(t.recipient,"Ancien manager") }} · {{ t.resolved_at|date }}</small></div></div>
+ {% else %}<p>Aucun échange conclu sur cette page.</p>{% endfor %}</section>
+ <div class="actions">{% if page>1 %}<a href="?page={{ page-1 }}">← Précédent</a>{% endif %}Page {{ page }}
+ {% if pending|length==10 or history|length==10 %}<a href="?page={{ page+1 }}">Suivant →</a>{% endif %}</div>
+ </div>
+ <aside class="panel">
+  <h2>Nouvelle offre</h2>
+  <div class="chips">{% for u,n in names.items() if u!=user %}<a href="?recipient={{ u }}" {{ 'aria-current=page' if recipient==u }}>{{ n }}</a>{% endfor %}</div>
+  <form method="post">{{ csrf() }}{{ hidden("recipient",recipient) }}
+   {% for key,title,choices in [("offered","Je donne",mine), ("requested","Je reçois de " ~ names[recipient],theirs)] %}
+    <label>{{ title }}<select name="{{ key }}" required><option value="">Choisir</option>
+    {% for c in choices %}<option value="{{ c.value }}" {{ "selected" if query.get(key)==c.value }}>{{ c.name }}</option>{% endfor %}</select></label>
+   {% endfor %}
+   <p>Un joueur contre un joueur ou une équipe contre une équipe. Seule l’offre envoyée prévient ton adversaire sur Discord.</p>
+   <div class="actions"><button name="action" value="simuler" class="ghost">Simuler</button><button name="action" value="proposer">Envoyer l’offre</button></div>
+  </form>
+ </aside>
+</div>
+{% endblock %}
