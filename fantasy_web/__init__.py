@@ -74,7 +74,10 @@ async def protect(request, handler):
     response.headers.update({
         "Content-Security-Policy": "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; "
                                    "form-action 'self'; object-src 'none'",
-        "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
+        # no-referrer rend Origin nul sur les POST HTML, même vers le site lui-même.
+        # Garder les redirections (notamment OAuth) sans référent.
+        "Referrer-Policy": "no-referrer" if isinstance(response, web.HTTPRedirection) else "same-origin",
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
     })
     if isinstance(response, web.HTTPRedirection):
         raise response
@@ -125,11 +128,9 @@ class Website:
         session = self.auth.session(request)
         if view not in PAGES and view != "carte":
             raise web.HTTPNotFound()
-        if not session:
-            if request.method == "POST":
-                raise web.HTTPForbidden(text="Session expirée. Reconnecte-toi.")
-            return render("login", lid=lid, view=view)
         form = await self.auth.form(request, session) if request.method == "POST" else None
+        if not session:
+            return render("login", lid=lid, view=view)
         gid = await self.work(views.guild_for, lid, session.guilds)
         if not gid:
             raise web.HTTPForbidden(text="Ligue inaccessible.")

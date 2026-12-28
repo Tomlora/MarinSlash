@@ -39,6 +39,15 @@ Le site est une extension facultative de Marin. Il utilise Python, aiohttp et de
 
 Les sessions durent huit heures au maximum et sont conservées en mémoire dans le processus du bot. Un redémarrage demande une nouvelle connexion. Lors d’un déploiement, exécute une seule instance web pour cette origine. En cas de conflit de port, le site signale l’erreur et le bot poursuit ses commandes Discord. Pour désactiver le site, termine ou suspends d’abord les drafts web et retire leurs programmations, puis supprime `FANTASY_WEB_URL` et redémarre Marin.
 
+## Si un formulaire est refusé
+
+Cherche `Fantasy · POST` dans les avertissements de Marin. Le journal indique la route et le motif du refus sans enregistrer le contenu du formulaire.
+
+- **Origine nulle** — Actualise la page. Vérifie que le proxy conserve `Referrer-Policy: same-origin` sur les pages du site. Les redirections OAuth conservent `no-referrer`.
+- **Origine différente** — Vérifie que l’adresse utilisée dans le navigateur correspond à `FANTASY_WEB_URL`, protocole et port compris.
+- **Session absente ou expirée** — Reconnecte-toi avec Discord, notamment après un redémarrage de Marin.
+- **Jeton CSRF absent ou invalide** — Recharge le formulaire avant de réessayer, surtout après une reconnexion dans un autre onglet.
+
 ## Tests
 
 Avec les dépendances du [workflow](../.github/workflows/test-fantasy.yml), lance `python -m pytest -q tests/test_fantasy_web.py tests/test_fantasy_mixed.py tests/test_fantasy_draft_platform.py`. Les tests PostgreSQL attendent une base dédiée nommée `fantasy_test` dans `FANTASY_TEST_DATABASE_URL`. Le scénario mixte couvre les 72 choix de huit managers, les quatre échanges croisés, leur mise en file pour Discord et les changements de titulaires.

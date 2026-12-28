@@ -45,7 +45,7 @@ class Guild:
         return self.get_member(uid)
 
 
-def site(monkeypatch, guild=None):
+def site(monkeypatch, guild=None, *, origin="http://127.0.0.1:8787"):
     guild = guild or Guild()
     bot = SimpleNamespace(get_guild=lambda i: guild if i == 1 else None)
 
@@ -53,12 +53,13 @@ def site(monkeypatch, guild=None):
         return int(code)
 
     monkeypatch.setattr(auth, "identity", identity)
-    return create_app(bot, auth.Config("http://127.0.0.1:8787", "123", "test", (1,)))
+    return create_app(bot, auth.Config(origin, "123", "test", (1,)))
 
 
 async def begin(client, path="/connexion"):
     response = await client.get(path, allow_redirects=False)
     assert response.status == 302
+    assert response.headers["Referrer-Policy"] == "no-referrer"
     args = parse_qs(urlsplit(response.headers["Location"]).query)
     assert args["scope"] == ["identify"]
     assert args["redirect_uri"] == ["http://127.0.0.1:8787/connexion/discord"]
@@ -77,6 +78,7 @@ async def page(client, path):
     body = await response.text()
     assert response.status == 200, (path, body[:1000])
     assert "no-store" in response.headers["Cache-Control"]
+    assert response.headers["Referrer-Policy"] == "same-origin"
     assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
     return body
 
@@ -147,6 +149,47 @@ def test_sign_in_and_demo(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_forms_behind_https_proxy(monkeypatch, caplog):
+    origin = "https://fantasy.example.org"
+    monkeypatch.setattr(views, "home", lambda guild, user: dict(leagues=[], cal={"pool": {}}))
+
+    async def scenario():
+        async with TestClient(TestServer(site(monkeypatch, origin=origin))) as client:
+            # Le proxy termine TLS. Rejouer les cookies Secure sur sa liaison HTTP locale.
+            start = await client.get("/connexion", allow_redirects=False)
+            state = parse_qs(urlsplit(start.headers["Location"]).query)["state"][0]
+            oauth = "__Host-marin-oauth"
+            callback = await client.get("/connexion/discord", params={"code": "7", "state": state},
+                                        cookies={oauth: start.cookies[oauth].value}, allow_redirects=False)
+            assert callback.status == 303 and callback.headers["Referrer-Policy"] == "no-referrer"
+            assert callback.cookies[oauth]["secure"] and callback.cookies[oauth]["max-age"] == "0"
+            key = callback.cookies["__Host-marin"].value
+            cookies = {"__Host-marin": key}
+            home = await client.get("/", cookies=cookies)
+            assert home.headers["Referrer-Policy"] == "same-origin"
+            token = csrf(await home.text())
+
+            async def submit(path, source=origin, value=token):
+                return await client.post(path, headers={"Origin": source}, cookies=cookies,
+                                         data={"csrf": value}, allow_redirects=False)
+
+            for source in ("null", "https://autre.example.org"):
+                result = await submit("/?code=prive", source)
+                assert result.status == 403 and "Origine du formulaire invalide" in await result.text()
+            assert (await submit("/deconnexion", value="incorrect")).status == 403
+            logout = await submit("/deconnexion")
+            assert logout.status == 303
+            deleted = logout.cookies["__Host-marin"]
+            assert deleted["secure"] and deleted["path"] == "/" and deleted["max-age"] == "0"
+            expired = await submit("/ligues/1/draft")
+            assert expired.status == 403 and "Session expirée" in await expired.text()
+            assert "origine nulle" in caplog.text and "origine différente" in caplog.text
+            assert "jeton CSRF" in caplog.text and "session absente ou expirée" in caplog.text
+            assert all(secret not in caplog.text for secret in (token, key, "code=prive", "incorrect"))
+
+    asyncio.run(scenario())
+
+
 @postgres
 def test_private_league_access_and_forms(monkeypatch, engine):
     async def scenario():
@@ -158,7 +201,8 @@ def test_private_league_access_and_forms(monkeypatch, engine):
                           private="on", owner_discord_id="8")
             assert (await client.post("/", data=fields, headers={"Origin": "https://autre.example"})).status == 403
             assert (await client.post("/", data=dict(fields, guild="2"))).status == 403
-            result = await client.post("/", data=fields)
+            headers = {"Origin": "http://127.0.0.1:8787"}
+            result = await client.post("/", data=fields, headers=headers)
             html = await result.text()
             assert result.status == 200 and "&lt;script&gt;" in html and "<script>Test" not in html
             code = re.search("code privé · ([A-Za-z0-9_-]+)", html)[1]
@@ -176,7 +220,7 @@ def test_private_league_access_and_forms(monkeypatch, engine):
             assert (await client.post("/", data=dict(join, csrf=token))).status == 403
             join.update(csrf=csrf(home))
             assert (await client.post("/", data=join)).status == 400
-            assert (await client.post("/", data=dict(join, code=code))).status == 200
+            assert (await client.post("/", data=dict(join, code=code), headers=headers)).status == 200
             assert "Atlas" in await page(client, "/ligues/1/draft")
             result = await client.post("/ligues/1/gestion", data=dict(csrf=join["csrf"], action="public", confirm="on"))
             assert "Opération refusée" in await result.text()
@@ -202,6 +246,11 @@ def test_web_draft_through_http(monkeypatch, league):
             assert "12/01/2090" in await (await client.post(path, data=scheduled)).text()
             resp = await client.post(path, data=dict(csrf=token, action="lancer", platform="web"))
             assert "Draft web" in await resp.text()
+            headers = {"Origin": "http://127.0.0.1:8787"}
+            paused = await client.post(path, data=dict(csrf=token, action="pause"), headers=headers)
+            assert "En pause" in await paused.text()
+            resumed = await client.post(path, data=dict(csrf=token, action="reprendre"), headers=headers)
+            assert "Mettre en pause" in await resumed.text()
             board = service.get_draft_board(**league)
             await login(client, board.next_manager.discord_user_id)
             page_before = await page(client, path + "?q=TOP")
