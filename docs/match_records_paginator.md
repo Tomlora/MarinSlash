@@ -2,8 +2,14 @@
 
 ## Affichage public
 
+Les parties ARAM classique (file Riot `450`) et ARAM Mayhem (`2400`) ont
+des records distincts. Choisir **ARAM Mayhem** dans les commandes de records
+pour consulter uniquement les parties de cette variante. Le récap conserve le
+MVP de la partie. Mayhem n'attribue ni rang ni LP et ne modifie pas le
+classement de l'ARAM classique.
+
 Après une analyse éligible (RANKED/FLEX/SWIFTPLAY d'au moins 15 min,
-ou ARAM d'au moins 10 min), le récap sélectionne au maximum **trois
+ou ARAM classique ou Mayhem d'au moins 10 min), le récap sélectionne au maximum **trois
 statistiques marquantes** parmi les catégories activées. Par défaut, leurs
 distinctions sont regroupées par statistique (format compact de la PR42).
 L'utilisateur peut choisir les sections **Records All-Time**, **Records Saison**

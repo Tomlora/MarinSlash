@@ -48,6 +48,7 @@ Usage:
 import pickle
 from pathlib import Path
 
+from fonctions.lol_modes import ARAM_MAP_MODES
 from .matchlol import MatchLol
 from .image_modern import install_modern_recap
 from .teamfight_damage import calculate_teamfight_damage, install_teamfight_damage
@@ -121,7 +122,7 @@ def _install_aram_performance_consistency(match_class):
         return
 
     def add_performance_consistent(self):
-        if getattr(self, 'thisQ', None) not in ['ARAM', 'CLASH ARAM']:
+        if getattr(self, 'thisQ', None) not in ARAM_MAP_MODES:
             return original_add_performance(self)
 
         nb_players = min(

@@ -12,6 +12,7 @@ from interactions import SlashCommandOption, Extension, SlashContext, listen, sl
 from utils.params import Version, api_key_lol
 from fonctions.lol_season import resolve_season, season_activity
 from fonctions.lol_lp import rank_change, unranked
+from fonctions.lol_modes import ARAM_MAYHEM, ARAM_MODES, ARAM_QUEUES, RECORD_MINUTES
 from utils.emoji import emote_champ_discord, emote_rank_discord, emote_v2
 from fonctions.api_calls import getRankings
 from fonctions.api_moba import test_mobalytics_api
@@ -59,7 +60,7 @@ from fonctions.match.match_views import make_match_buttons, load_match
 from fonctions.match.recap_details import load_encounters
 from fonctions.match.recap_fields import add_recap_analysis
 
-from utils.lol import ARAM_QUEUE_IDS, label_rank, label_tier, dict_rankid
+from utils.lol import label_rank, label_tier, dict_rankid
 from fonctions.channels_discord import chan_discord, rgb_to_discord
 
 
@@ -598,7 +599,8 @@ class LeagueofLegends(Extension):
 
             if historical:
                 # Riot expose le rang actuel, pas celui de chaque partie rattrapée.
-                match_info.thisRank, match_info.thisTier, match_info.thisLP = 'Inconnu', ' ', '0'
+                if match_info.thisQ != ARAM_MAYHEM:
+                    match_info.thisRank, match_info.thisTier, match_info.thisLP = 'Inconnu', ' ', '0'
             else:
                 discord_id = lire_bdd_perso(f'SELECT tracker.discord FROM tracker where tracker.id_compte = {id_compte}',
                                             index_col=None, format='dict')[0]['discord']
@@ -626,7 +628,7 @@ class LeagueofLegends(Extension):
                     DELETE FROM prev_lol_features WHERE riot_id=:name AND riot_tag=:tag AND match_id=''
                 """, {"name": riot_id.lower(), "tag": riot_tag.upper()})
 
-            if match_info.thisQ in ['RANKED', 'FLEX', 'NORMAL', 'ARAM'] and match_info.thisTime >= 15:
+            if match_info.thisQ in ['RANKED', 'FLEX', 'NORMAL', *ARAM_MODES] and match_info.thisTime >= 15:
 
                 await match_info.save_scoring_data()
 
@@ -666,8 +668,8 @@ class LeagueofLegends(Extension):
             records_collector = RecordsCollector()
             records_checked = False
 
-            if ((match_info.thisQ in ['RANKED', 'FLEX', 'SWIFTPLAY'] and match_info.thisTime >= 15) or 
-                (match_info.thisQ == "ARAM" and match_info.thisTime >= 10)) and check_records:
+            min_minutes = RECORD_MINUTES.get(match_info.thisQ)
+            if check_records and min_minutes is not None and match_info.thisTime >= min_minutes:
                 records_checked = True
 
                 # Si la sauvegarde Teamfights a échoué, on recalcule en mémoire pour
@@ -916,7 +918,7 @@ class LeagueofLegends(Extension):
                         )
 
                 # Vérification des records ARAM
-                if match_info.thisQ in ['ARAM', 'CLASH ARAM']:
+                if match_info.thisQ in ARAM_MODES:
                     for parameter, value in param_records_only_aram.items():
                         methode = 'max'
                         records_check3(
@@ -948,8 +950,9 @@ class LeagueofLegends(Extension):
                     title = f"** {match_info.riot_id.upper()} #{match_info.riot_tag} ** vient de ** {match_info.thisWin} ** une game{afk_indicator}"
                 case "PERSO":
                     title = f"** {match_info.riot_id.upper()} #{match_info.riot_tag} ** vient de ** {match_info.thisWin} ** une game perso{afk_indicator}"
-                case "ARAM":
-                    title = f"** {match_info.riot_id.upper()} #{match_info.riot_tag} ** vient de ** {match_info.thisWin} ** une ARAM{afk_indicator}"
+                case mode if mode in ARAM_MODES:
+                    label = "ARAM Mayhem" if mode == ARAM_MAYHEM else "ARAM"
+                    title = f"** {match_info.riot_id.upper()} #{match_info.riot_tag} ** vient de ** {match_info.thisWin} ** une {label}{afk_indicator}"
                 case "CLASH ARAM":
                     title = f"** {match_info.riot_id.upper()} #{match_info.riot_tag} ** vient de ** {match_info.thisWin} ** un CLASH ARAM{afk_indicator}"
                 case 'ARENA 2v2':
@@ -1298,7 +1301,7 @@ class LeagueofLegends(Extension):
                 # Les recherches manuelles partagent la clé et la pause du suivi.
                 async with aiohttp.ClientSession(trace_configs=[reliability.riot_trace("lol")]) as session:
                     games = []
-                    for queue in (420, 440, *ARAM_QUEUE_IDS):  # RANKED, FLEX, ARAM
+                    for queue in (420, 440, *ARAM_QUEUES):  # RANKED, FLEX, ARAM, ARAM Mayhem
                         games.extend(await get_list_matchs_with_puuid(session, puuid, queue=queue, strict=True))
                     liste_matchs_riot = list(dict.fromkeys(games))
             except (reliability.Incident, aiohttp.ClientError, asyncio.TimeoutError) as exc:
@@ -1379,7 +1382,11 @@ class LeagueofLegends(Extension):
                     capture_challenges=latest and player.challenges and not player.banned,
                 )
 
+        sent_mode = None
+
         async def send(mode, **kwargs):
+            nonlocal sent_mode
+            sent_mode = mode
             channels = await asyncio.to_thread(chan_discord, int(player.server_id))
             if mode in ('RANKED', 'FLEX'):
                 destination = channels.tracklol
@@ -1398,7 +1405,7 @@ class LeagueofLegends(Extension):
         last = await lol_tracking.sync(
             engine, player, fetch_page, lambda: get_summoner_by_puuid(player.puuid, session), render, send,
         )
-        if last and not player.banned:
+        if last and not player.banned and sent_mode != ARAM_MAYHEM:
             # La mise à jour des rôles n'invalide pas un récap déjà livré.
             try:
                 channels = await asyncio.to_thread(chan_discord, int(player.server_id))

@@ -10,6 +10,7 @@ from interactions import (
     slash_command,
 )
 
+from fonctions.lol_modes import ARAM_MAYHEM, ARAM_MODES, RECORD_MINUTES
 from fonctions.lol_season import resolve_season
 from fonctions.autocomplete import autocomplete_riotid
 from fonctions.gestion_bdd import get_tag, lire_bdd_perso
@@ -111,6 +112,7 @@ def _profile_options():
                 SlashCommandChoice(name="Flex", value="FLEX"),
                 SlashCommandChoice(name="Swiftplay", value="SWIFTPLAY"),
                 SlashCommandChoice(name="ARAM", value="ARAM"),
+                SlashCommandChoice(name="ARAM Mayhem", value=ARAM_MAYHEM),
             ],
         ),
         SlashCommandOption(
@@ -161,7 +163,7 @@ class LolProfile(Extension):
             "riot_id": riot_id,
             "riot_tag": riot_tag,
             "mode": mode,
-            "min_time": 10 if mode == "ARAM" else 15,
+            "min_time": RECORD_MINUTES.get(mode, 15),
         }
         if season_filter != 0:
             params["season"] = season_filter
@@ -641,8 +643,11 @@ class LolProfile(Extension):
         wins = _int(core.get("wins"))
         winrate = 100.0 * wins / games if games else 0.0
         champions = self._champions(riot_id, riot_tag, mode, season)
-        roles = self._role_stats(riot_id, riot_tag, mode, season)
-        elo = self._elo_stats(riot_id, riot_tag, mode, season)
+        if mode == ARAM_MAYHEM:
+            roles, elo = pd.DataFrame(), pd.DataFrame()
+        else:
+            roles = self._role_stats(riot_id, riot_tag, mode, season)
+            elo = self._elo_stats(riot_id, riot_tag, mode, season)
         main_role = (
             str(roles.iloc[0].get("role") or "UNKNOWN").upper()
             if not roles.empty
@@ -658,8 +663,8 @@ class LolProfile(Extension):
         embed = interactions.Embed(
             title=f"Profil LoL — {riot_id.upper()} #{riot_tag}",
             description=(
-                f"**{mode} · {season_text}** · {games} parties enregistrées · "
-                f"rôle principal **{main_role}**"
+                f"**{mode} · {season_text}** · {games} parties enregistrées"
+                + (f" · rôle principal **{main_role}**" if mode != ARAM_MAYHEM else "")
             ),
             color=interactions.Color.random(),
         )
@@ -714,7 +719,7 @@ class LolProfile(Extension):
                 inline=False,
             )
 
-        if mode != "ARAM":
+        if mode not in ARAM_MODES:
             lane = self._lane_stats(riot_id, riot_tag, mode, season)
             if not lane.empty and _int(lane.iloc[0].get("games")) > 0:
                 row = lane.iloc[0]

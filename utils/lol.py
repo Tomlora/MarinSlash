@@ -1,4 +1,5 @@
-from fonctions.gestion_bdd import lire_bdd_perso 
+from fonctions.gestion_bdd import lire_bdd_perso
+from fonctions.lol_modes import ARAM_QUEUES
 
 
 
@@ -84,8 +85,6 @@ dict_points = {41: [11, -19],
                58: [28, -12],
                59: [29, -11]}
 
-ARAM_QUEUE_IDS = (450, 2400)  # ARAM classique et ARAM Mayhem
-
 dict_id_q = lire_bdd_perso('SELECT * from data_queue', index_col='identifiant').T.to_dict()['mode']
-# Les deux files partagent le classement et les records, quel que soit le libellé en base.
-dict_id_q.update(dict.fromkeys(ARAM_QUEUE_IDS, 'ARAM'))
+# Éviter de mélanger les records si data_queue manque encore la distinction.
+dict_id_q.update(ARAM_QUEUES)

@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+from fonctions.lol_modes import ARAM_MAYHEM, ARAM_MODES, RECORD_MINUTES
 from fonctions.lol_season import resolve_season
 from fonctions.gestion_bdd import lire_bdd, lire_bdd_perso
 from fonctions.autocomplete import autocomplete_record
@@ -697,10 +698,17 @@ async def calcul_record(fichier, liste_records, records_min, title, title_person
     return embed
 
 
+def record_mode_choices():
+    return [
+        SlashCommandChoice(name="ARAM Mayhem" if mode == ARAM_MAYHEM else mode.lower(), value=mode)
+        for mode in RECORD_MINUTES
+    ]
+
+
 class Recordslol(Extension):
     def __init__(self, bot):
         self.bot: interactions.Client = bot
-        self.time_mini = {'RANKED': 15, 'ARAM': 10, 'FLEX': 15, 'SWIFTPLAY': 15}
+        self.time_mini = RECORD_MINUTES
 
         self.fichiers = {
             'kills': ['kills', 'assists', 'deaths', 'double', 'triple', 'quadra', 'penta', 'solokills', 'team_kills', 'team_deaths', 'kda', 'kp', 'kills+assists', 'serie_kills', 'first_double', 'first_triple', 'first_quadra', 'first_penta'],
@@ -741,8 +749,6 @@ class Recordslol(Extension):
             ],
         }
 
-        self.liste_complete = [item for sublist in self.fichiers.values() for item in sublist]
-
         self.records_min = [
             'early_drake', 'early_baron', 'fourth_dragon', 'first_elder', 'first_horde',
             'first_double', 'first_triple', 'first_quadra', 'first_penta', 'first_niveau_max',
@@ -754,14 +760,15 @@ class Recordslol(Extension):
             'RANKED': ['kills', 'kills2', 'dmg', 'vision', 'farming', 'tank_heal', 'objectif', 'divers', 'fight', 'teamfights', 'stats', 'timer', 'timer2', 'timer3', 'loser'],
             'FLEX': ['kills', 'kills2', 'dmg', 'vision', 'farming', 'tank_heal', 'objectif', 'divers', 'fight', 'teamfights', 'stats', 'timer', 'timer2', 'timer3', 'loser'],
             'SWIFTPLAY': ['kills', 'kills2', 'dmg', 'vision', 'farming', 'tank_heal', 'objectif', 'divers', 'fight', 'teamfights', 'stats', 'timer', 'timer2', 'timer3', 'loser'],
-            'ARAM': ['kills', 'kills2', 'dmg', 'farming', 'tank_heal', 'divers', 'fight', 'teamfights'],
+            **{mode: ['kills', 'kills2', 'dmg', 'farming', 'tank_heal', 'divers', 'fight', 'teamfights']
+               for mode in ARAM_MODES},
         }
 
         self.agreges_par_mode = {
             'RANKED': ['agreges_moyennes', 'agreges_multikills', 'agreges_tank_vision'],
             'FLEX': ['agreges_moyennes', 'agreges_multikills', 'agreges_tank_vision'],
             'SWIFTPLAY': ['agreges_moyennes', 'agreges_multikills', 'agreges_tank_vision'],
-            'ARAM': ['agreges_moyennes', 'agreges_multikills', 'agreges_tank_aram'],
+            **{mode: ['agreges_moyennes', 'agreges_multikills', 'agreges_tank_aram'] for mode in ARAM_MODES},
         }
 
     @slash_command(name='lol_records', description='records League of Legends')
@@ -774,12 +781,7 @@ class Recordslol(Extension):
             description='Quel mode de jeu ?',
             type=interactions.OptionType.STRING,
             required=True,
-            choices=[
-                SlashCommandChoice(name='ranked', value='RANKED'),
-                SlashCommandChoice(name='aram', value='ARAM'),
-                SlashCommandChoice(name='swiftplay', value='SWIFTPLAY'),
-                SlashCommandChoice(name='flex', value='FLEX')
-            ]
+            choices=record_mode_choices()
         ),
         SlashCommandOption(
             name='saison',
@@ -812,12 +814,7 @@ class Recordslol(Extension):
             description='Quel mode de jeu ?',
             type=interactions.OptionType.STRING,
             required=True,
-            choices=[
-                SlashCommandChoice(name='ranked', value='RANKED'),
-                SlashCommandChoice(name='aram', value='ARAM'),
-                SlashCommandChoice(name='swiftplay', value='SWIFTPLAY'),
-                SlashCommandChoice(name='flex', value='FLEX')
-            ]
+            choices=record_mode_choices()
         ),
         SlashCommandOption(
             name='joueur',
@@ -863,6 +860,8 @@ class Recordslol(Extension):
         methode_pseudo = 'discord'
         saison = await resolve_season(saison)
         fichier = await load_data(ctx, view, saison, mode, self.time_mini)
+        if fichier.empty:
+            return await ctx.send(f'Aucun record disponible en {mode} pour ces filtres.')
 
         if champion is not None:
             champion = champion.capitalize()
@@ -882,7 +881,7 @@ class Recordslol(Extension):
         if mode in ['RANKED', 'FLEX', 'SWIFTPLAY'] and 'snowball' in fichier_divers:
             fichier_divers.remove('snowball')
 
-        if mode == 'ARAM':
+        if mode in ARAM_MODES:
             for item in ['cs_jungle', 'jgl_dix_min', 'cs_diff_15']:
                 if item in fichier_farming:
                     fichier_farming.remove(item)
@@ -905,7 +904,7 @@ class Recordslol(Extension):
         embed_teamfights = await calcul_record(fichier, self.fichiers['teamfights'], self.records_min, title, 'Teamfights', methode_pseudo, saison, False)
         embed7 = await calcul_record(fichier, fichier_divers, self.records_min, title, 'Divers', methode_pseudo, saison, False)
 
-        if mode != 'ARAM':
+        if mode not in ARAM_MODES:
             embed3 = await calcul_record(fichier, self.fichiers['vision'], self.records_min, title, 'Vision', methode_pseudo, saison, False)
             embed4 = await calcul_record(fichier, self.fichiers['objectif'], self.records_min, title, 'Objectif', methode_pseudo, saison, False)
             embed8 = await calcul_record(fichier, self.fichiers['stats'], self.records_min, title, 'Stats', methode_pseudo, saison, False)
@@ -926,7 +925,7 @@ class Recordslol(Extension):
         )
         embed_agreges_multi.set_footer(text=f'Min 15 games requises | Version {Version}')
 
-        if mode != 'ARAM':
+        if mode not in ARAM_MODES:
             embed_agreges_tank = await calcul_record(
                 fichier, self.fichiers['agreges_tank_vision'], self.records_min,
                 title, 'Tank/Vision Moyennés', methode_pseudo, saison, False
@@ -941,7 +940,7 @@ class Recordslol(Extension):
         for embed in [embed1, embed1_2, embed2, embed5, embed6, embed6_2, embed_teamfights, embed7]:
             embed.set_footer(text=f'Version {Version} by Tomlora')
 
-        if mode != 'ARAM':
+        if mode not in ARAM_MODES:
             for embed in [embed3, embed4, embed8, embed9, embed10, embed10_2, embed11]:
                 embed.set_footer(text=f'Version {Version} by Tomlora')
 
@@ -981,11 +980,15 @@ class Recordslol(Extension):
         methode_pseudo = 'discord'
         saison = await resolve_season(saison)
         fichier = await load_data(ctx, view, saison, mode, self.time_mini)
+        if fichier.empty:
+            return await ctx.send(f'Aucun record disponible en {mode} pour ces filtres.')
 
         fichier['early_drake'] = fichier['early_drake'].replace({0: 999})
         fichier['early_baron'] = fichier['early_baron'].replace({0: 999})
 
-        for column in self.liste_complete:
+        for column in self.get_liste_records(mode, inclure_agreges=True):
+            if column not in fichier:
+                continue
             try:
                 fichier[f'{column}_rank_max'] = fichier[column].rank(method='min', ascending=False).astype(int)
                 fichier[f'{column}_rank_min'] = fichier[column].rank(method='min', ascending=True).astype(int)
@@ -1037,7 +1040,7 @@ class Recordslol(Extension):
         if mode in ['RANKED', 'FLEX', 'SWIFTPLAY'] and 'snowball' in fichier_divers:
             fichier_divers.remove('snowball')
 
-        if mode == 'ARAM':
+        if mode in ARAM_MODES:
             for stat in ['cs_jungle', 'jgl_dix_min', 'cs_diff_15']:
                 if stat in fichier_farming:
                     fichier_farming.remove(stat)
@@ -1066,7 +1069,7 @@ class Recordslol(Extension):
         embed_teamfights = await calcul_record(fichier, self.fichiers['teamfights'], self.records_min, title, 'Teamfights', methode_pseudo, saison, True)
         embed7 = await calcul_record(fichier, fichier_divers, self.records_min, title, 'Divers', methode_pseudo, saison, True)
 
-        if mode != 'ARAM':
+        if mode not in ARAM_MODES:
             embed3 = await calcul_record(fichier, self.fichiers['vision'], self.records_min, title, 'Vision', methode_pseudo, saison, True)
             embed4 = await calcul_record(fichier, self.fichiers['objectif'], self.records_min, title, 'Objectif', methode_pseudo, saison, True)
             embed8 = await calcul_record(fichier, self.fichiers['stats'], self.records_min, title, 'Stats', methode_pseudo, saison, True)
@@ -1087,7 +1090,7 @@ class Recordslol(Extension):
         )
         embed_agreges_multi.set_footer(text=f'Min 15 games requises | Version {Version} - {nb_games} parties')
 
-        if mode != 'ARAM':
+        if mode not in ARAM_MODES:
             embed_agreges_tank = await calcul_record(
                 fichier, self.fichiers['agreges_tank_vision'], self.records_min,
                 title, 'Tank/Vision Moyennés', methode_pseudo, saison, True
@@ -1102,7 +1105,7 @@ class Recordslol(Extension):
         for embed in [embed1, embed1_2, embed2, embed5, embed6, embed6_2, embed_teamfights, embed7]:
             embed.set_footer(text=f'Version {Version} by Tomlora - {nb_games} parties')
 
-        if mode != 'ARAM':
+        if mode not in ARAM_MODES:
             pages = [
                 embed1, embed1_2, embed2, embed3, embed4, embed5, embed6,
                 embed6_2, embed_teamfights, embed7, embed8, embed9, embed10,
@@ -1169,12 +1172,7 @@ class Recordslol(Extension):
         sub_cmd_description='Compte le nombre de records',
         options=[
             SlashCommandOption(name='saison', description='Saison LoL (0 = toutes)', type=interactions.OptionType.INTEGER, required=False, min_value=0),
-            SlashCommandOption(name='mode', description='Mode de jeu', type=interactions.OptionType.STRING, required=False, choices=[
-                SlashCommandChoice(name='ranked', value='RANKED'),
-                SlashCommandChoice(name='aram', value='ARAM'),
-                SlashCommandChoice(name='flex', value='FLEX'),
-                SlashCommandChoice(name='swiftplay', value='SWIFTPLAY'),
-            ]),
+            SlashCommandOption(name='mode', description='Mode de jeu', type=interactions.OptionType.STRING, required=False, choices=record_mode_choices()),
             SlashCommandOption(name='champion', description='Focus sur un champion', type=interactions.OptionType.STRING, required=False),
             SlashCommandOption(name='view', description='Global ou serveur', type=interactions.OptionType.STRING, required=False, choices=[
                 SlashCommandChoice(name='global', value='global'),
@@ -1187,6 +1185,8 @@ class Recordslol(Extension):
         await ctx.defer(ephemeral=False)
         saison = await resolve_season(saison)
         fichier = await load_data(ctx, view, saison, mode, self.time_mini)
+        if fichier.empty:
+            return await ctx.send(f'Aucun record disponible en {mode} pour ces filtres.')
         liste_records = self.get_liste_records(mode, inclure_agreges)
         suffixe = ' (avec agrégés)' if inclure_agreges else ''
 
@@ -1242,12 +1242,7 @@ class Recordslol(Extension):
         options=[
             SlashCommandOption(name='stat', description='Nom du record (voir records) ou écrire champion pour le nombre de champions joués', type=interactions.OptionType.STRING, required=True, autocomplete=True),
             SlashCommandOption(name='saison', description='saison lol ? Si 0 alors toutes les saisons', type=interactions.OptionType.INTEGER, required=False, min_value=0),
-            SlashCommandOption(name='mode', description='quel mode de jeu ?', type=interactions.OptionType.STRING, required=False, choices=[
-                SlashCommandChoice(name='ranked', value='RANKED'),
-                SlashCommandChoice(name='aram', value='ARAM'),
-                SlashCommandChoice(name='swiftplay', value='SWIFTPLAY'),
-                SlashCommandChoice(name='flex', value='FLEX')
-            ]),
+            SlashCommandOption(name='mode', description='quel mode de jeu ?', type=interactions.OptionType.STRING, required=False, choices=record_mode_choices()),
             SlashCommandOption(name='champion', description='focus sur un champion ?', type=interactions.OptionType.STRING, required=False),
             SlashCommandOption(name='joueur', description='focus sur un joueur ?', type=interactions.OptionType.STRING, required=False),
             SlashCommandOption(name='compte_discord', description='focus sur un compte discord ?', type=interactions.OptionType.USER, required=False),
@@ -1268,6 +1263,8 @@ class Recordslol(Extension):
 
         saison = await resolve_season(saison)
         fichier = await load_data(ctx, view, saison, mode, self.time_mini)
+        if fichier.empty:
+            return await ctx.send(f'Aucun record disponible en {mode} pour ces filtres.')
         fichier.columns = [col.lower() for col in fichier.columns]
 
         if champion is not None:
@@ -1346,12 +1343,7 @@ class Recordslol(Extension):
         sub_cmd_description='Date des records',
         options=[
             SlashCommandOption(name='saison', description='saison lol', type=interactions.OptionType.INTEGER, required=False, min_value=13),
-            SlashCommandOption(name='mode', description='quel mode de jeu ?', type=interactions.OptionType.STRING, required=False, choices=[
-                SlashCommandChoice(name='ranked', value='RANKED'),
-                SlashCommandChoice(name='aram', value='ARAM'),
-                SlashCommandChoice(name='swiftplay', value='SWIFTPLAY'),
-                SlashCommandChoice(name='flex', value='FLEX')
-            ]),
+            SlashCommandOption(name='mode', description='quel mode de jeu ?', type=interactions.OptionType.STRING, required=False, choices=record_mode_choices()),
             SlashCommandOption(name='view', description='Global ou serveur ?', type=interactions.OptionType.STRING, required=False, choices=[
                 SlashCommandChoice(name='global', value='global'),
                 SlashCommandChoice(name='serveur', value='serveur')
@@ -1362,12 +1354,16 @@ class Recordslol(Extension):
         await ctx.defer()
         saison = await resolve_season(saison)
         fichier = await load_data(ctx, view, saison, mode, self.time_mini)
+        if fichier.empty:
+            return await ctx.send(f'Aucun record disponible en {mode} pour ces filtres.')
 
         base_cols = ['match_id', 'id_participant', 'riot_id', 'discord', 'champion', 'datetime']
         if saison == 0:
             base_cols.append('season')
 
-        all_cols = base_cols + self.liste_complete
+        # Les agrégats n'existent pas encore lors des premières parties du mode.
+        stats = [stat for stat in self.get_liste_records(mode, inclure_agreges=True) if stat in fichier]
+        all_cols = base_cols + stats
         fichier = fichier[all_cols]
         fichier.columns = [col.lower() for col in fichier.columns]
 
@@ -1378,11 +1374,11 @@ class Recordslol(Extension):
             'discord': 'string',
             'champion': 'category',
             'datetime': 'datetime64[ns]',
-            **{col.lower(): 'float32' for col in self.liste_complete if col.lower() not in ['datetime', 'champion']}
+            **{col.lower(): 'float32' for col in stats}
         })
 
         df_complet = []
-        for stat in self.liste_complete:
+        for stat in stats:
             stat_lower = stat.lower()
 
             if stat_lower in ['early_baron', 'early_drake', 'l_ecart_gold_min_durant_game']:
