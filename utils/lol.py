@@ -84,6 +84,8 @@ dict_points = {41: [11, -19],
                58: [28, -12],
                59: [29, -11]}
 
-dict_id_q = lire_bdd_perso('SELECT * from data_queue', index_col='identifiant')\
-                                                                                    .T\
-                                                                                        .to_dict()['mode']
+ARAM_QUEUE_IDS = (450, 2400)  # ARAM classique et ARAM Mayhem
+
+dict_id_q = lire_bdd_perso('SELECT * from data_queue', index_col='identifiant').T.to_dict()['mode']
+# Les deux files partagent le classement et les records, quel que soit le libellé en base.
+dict_id_q.update(dict.fromkeys(ARAM_QUEUE_IDS, 'ARAM'))

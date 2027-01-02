@@ -59,7 +59,7 @@ from fonctions.match.match_views import make_match_buttons, load_match
 from fonctions.match.recap_details import load_encounters
 from fonctions.match.recap_fields import add_recap_analysis
 
-from utils.lol import label_rank, label_tier, dict_rankid
+from utils.lol import ARAM_QUEUE_IDS, label_rank, label_tier, dict_rankid
 from fonctions.channels_discord import chan_discord, rgb_to_discord
 
 
@@ -1298,7 +1298,7 @@ class LeagueofLegends(Extension):
                 # Les recherches manuelles partagent la clé et la pause du suivi.
                 async with aiohttp.ClientSession(trace_configs=[reliability.riot_trace("lol")]) as session:
                     games = []
-                    for queue in (420, 440, 450):  # RANKED, FLEX, ARAM
+                    for queue in (420, 440, *ARAM_QUEUE_IDS):  # RANKED, FLEX, ARAM
                         games.extend(await get_list_matchs_with_puuid(session, puuid, queue=queue, strict=True))
                     liste_matchs_riot = list(dict.fromkeys(games))
             except (reliability.Incident, aiohttp.ClientError, asyncio.TimeoutError) as exc:

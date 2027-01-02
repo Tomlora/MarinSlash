@@ -381,13 +381,47 @@ def test_actual_live_recap_keeps_routing_and_challenge_capture(mode, channel):
 
 
 @pytest.fixture
-def spectator(load):
+def lol_queues(load):
     import sys
 
+    # La table de production peut ne pas encore contenir la file Mayhem.
+    sys.modules["fonctions.gestion_bdd"].lire_bdd_perso.side_effect = [
+        pd.DataFrame({"IRON": {"id": 1}}),
+        pd.DataFrame({420: {"mode": "RANKED"}, 450: {"mode": "ARAM"}}),
+    ]
+    return load("utils.lol")
+
+
+@pytest.mark.parametrize("queue,mode", [(450, "ARAM"), (2400, "ARAM"), (9999, "OTHER")])
+def test_match_keeps_riot_queue_id_and_groups_both_aram_modes(load, lol_queues, queue, mode):
+    load("fonctions.match.utils")
+    base = load("fonctions.match.matchlol_base")
+    base.get_summonerinfo_by_puuid = AsyncMock(return_value={"profileIconId": 7, "summonerLevel": 42})
+    base.get_version = AsyncMock()
+    base.get_champ_list = AsyncMock()
+    players = [str(i) for i in range(10)]
+    base.get_match_detail = AsyncMock(return_value={
+        "metadata": {"participants": players},
+        "info": {"queueId": queue, "participants": [{"summonerId": p} for p in players]},
+    })
+    match = SimpleNamespace(index=None, count=None, queue=0, me={"puuid": players[0]},
+                            identifiant_game="EUW1_12", params_me={})
+
+    async def scenario():
+        try:
+            await base.MatchLolBase.get_data_riot(match)
+            assert (match.thisQId, match.thisQ) == (queue, mode)
+        finally:
+            await match.session.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.fixture
+def spectator(load, lol_queues):
     riot = load("fonctions.match.riot_api")
     riot.get_version = AsyncMock(return_value={"n": {"profileicon": "16.1"}})
     riot.get_champ_list = AsyncMock(return_value={"data": {"Lux": {"key": "99", "id": "Lux"}}})
-    sys.modules["utils.lol"].dict_id_q = {420: "RANKED"}
     masteries = load("fonctions.match.masteries")
     session = MagicMock()
     game = {"gameId": 123, "gameQueueConfigId": 420, "participants": [
@@ -419,7 +453,9 @@ def test_spectator_no_game_is_normal(spectator, caplog):
     assert not caplog.records
 
 
-def test_spectator_active_game_uses_puuid_and_confirms_dm(spectator, caplog):
+@pytest.mark.parametrize("queue,mode", [(420, "RANKED"), (450, "ARAM"), (2400, "ARAM")])
+def test_spectator_active_game_uses_puuid_and_confirms_dm(spectator, caplog, queue, mode):
+    spectator.game["gameQueueConfigId"] = queue
     spectator.run()
     spectator.bot.fetch_member.assert_awaited_once_with(42, 7)
     spectator.send.assert_awaited_once()
@@ -427,7 +463,7 @@ def test_spectator_active_game_uses_puuid_and_confirms_dm(spectator, caplog):
     embed = kwargs["embeds"]
     assert "My%20Player%23EUW,Player%23NA" in embed.fields[1].value
     assert "lux/build/" in embed.fields[-1].value and embed.thumbnail.url.endswith("/7.png")
-    assert embed.fields[0].value == "RANKED" and kwargs["enforce_nonce"]
+    assert embed.fields[0].value == mode and kwargs["enforce_nonce"]
     assert spectator.write.call_args.args[1] == {"id_compte": 9, "puuid": "target"}
     assert not caplog.records
 
@@ -530,14 +566,34 @@ def test_rank_failure_after_delivery_keeps_spectator_and_does_not_report_an_inte
     assert "interrompu" not in caplog.text and "secret" not in caplog.text
 
 
-def test_game_multi_shares_limiter_and_closes_session_on_failure(caplog):
-    history = AsyncMock(side_effect=[["EUW1_12"], reliability.Incident("rate", status=429)])
+@pytest.fixture
+def game_multi(lol_queues):
+    history = AsyncMock()
     player = pd.DataFrame({"player": {"puuid": "secret", "id_compte": 1}})
-    handler = method("game_multi", get_list_matchs_with_puuid=history, chan_discord=Mock(),
+    saved = pd.DataFrame({0: {"match_id": "EUW1_12"}})
+    handler = method("game_multi", ARAM_QUEUE_IDS=lol_queues.ARAM_QUEUE_IDS,
+                     get_list_matchs_with_puuid=history, chan_discord=Mock(), sleep=AsyncMock(),
                      get_id_account_bdd=Mock(return_value=1),
-                     lire_bdd_perso=Mock(side_effect=[pd.DataFrame(), player, pd.DataFrame()]))
+                     lire_bdd_perso=Mock(side_effect=[pd.DataFrame(), player, pd.DataFrame(), saved]))
     ctx = SimpleNamespace(guild_id=1, author=SimpleNamespace(id=1), defer=AsyncMock(), send=AsyncMock())
-    asyncio.run(handler(SimpleNamespace(compte_loading=set()), ctx, "player", "euw"))
+    owner = SimpleNamespace(compte_loading=set(), bot=SimpleNamespace(fetch_channel=AsyncMock()),
+                            printInfo=AsyncMock(return_value=({}, "ARAM", None, None)))
+    return SimpleNamespace(run=lambda: asyncio.run(handler(owner, ctx, "player", "euw")),
+                           history=history, ctx=ctx, recap=owner.printInfo)
+
+
+def test_game_multi_recovers_mayhem_and_skips_saved_aram(game_multi):
+    game_multi.history.side_effect = [[], [], ["EUW1_12"], ["EUW1_13"]]
+    game_multi.run()
+    assert [call.kwargs["queue"] for call in game_multi.history.await_args_list] == [420, 440, 450, 2400]
+    game_multi.recap.assert_awaited_once()
+    assert game_multi.recap.await_args.kwargs["identifiant_game"] == "EUW1_13"
+
+
+def test_game_multi_shares_limiter_and_closes_session_on_failure(game_multi, caplog):
+    history, ctx = game_multi.history, game_multi.ctx
+    history.side_effect = [["EUW1_12"], reliability.Incident("rate", status=429)]
+    game_multi.run()
     session = history.await_args.args[0]
     assert session.closed and session.trace_configs
     assert history.await_count == 2 and history.await_args.kwargs["strict"]
