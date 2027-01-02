@@ -217,6 +217,24 @@ def test_command_statistics_selection_pagination_and_discord_limits(module, data
         assert len(embed) <= 6000
 
 
+def test_mayhem_has_no_rank_or_lp_even_in_mixed_history(module, database):
+    database.insert(1, mode='ARAM MAYHEM', tier=None, rank=None, ecart_lp=0)
+    database.insert(2, mode='ARAM', ecart_lp=17)
+    ctx = invoke(module, observation_parties=10, mode='ARAM MAYHEM')
+    embed = ctx.send.call_args.kwargs['embeds']
+    fields = '\n'.join(field.value for field in embed.fields)
+    assert '[ARAM MAYHEM]' in fields and fields.count('leagueofgraphs.com') == 1
+    assert 'LP' not in fields and 'None' not in fields and '<:gold:' not in fields
+
+    ctx = invoke(module, observation_parties=10)
+    embed = ctx.send.call_args.kwargs['embeds']
+    assert 'LP **17**' in next(field.value for field in embed.fields if field.name == 'Ratio')
+    history = next(field.value for field in embed.fields if field.name.startswith('Historique'))
+    assert '<:gold:' in history and '[ARAM MAYHEM]' in history
+    mayhem = next(line for line in history.splitlines() if '[ARAM MAYHEM]' in line)
+    assert '<:gold:' not in mayhem and '**0**' not in mayhem and 'None' not in mayhem
+
+
 def test_empty_message_describes_selected_filters(module):
     ctx = invoke(module, champion='Ahri', observation_parties=20, mode='RANKED')
     assert '20 dernières parties · Champion : Ahri · RANKED' in ctx.send.call_args.args[0]

@@ -16,6 +16,7 @@ import aiohttp
 from datetime import datetime
 from interactions.ext.paginators import Paginator
 import dataframe_image as dfi
+from fonctions.lol_modes import ARAM_MAYHEM
 from utils.lol import label_rank, label_tier, label_ward
 
 
@@ -76,7 +77,8 @@ parameters_commun_stats_lol = [
         choices=[
             SlashCommandChoice(name='soloq',
                                value='RANKED'),
-            SlashCommandChoice(name='aram', value='ARAM')]),
+            SlashCommandChoice(name='aram', value='ARAM'),
+            SlashCommandChoice(name='ARAM Mayhem', value=ARAM_MAYHEM)]),
     SlashCommandOption(
         name='grouper',
         description='Regrouper les comptes par utilisateur Discord ?',
@@ -130,7 +132,8 @@ parameters_nbgames = [
         choices=[
             SlashCommandChoice(name='soloq',
                                value='RANKED'),
-            SlashCommandChoice(name='aram', value='ARAM')]),
+            SlashCommandChoice(name='aram', value='ARAM'),
+            SlashCommandChoice(name='ARAM Mayhem', value=ARAM_MAYHEM)]),
     SlashCommandOption(
         name='top',
         description='top x ?',

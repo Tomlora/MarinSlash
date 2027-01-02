@@ -6,6 +6,7 @@ import pandas as pd
 import numpy as np
 
 from fonctions.gestion_bdd import lire_bdd, lire_bdd_perso, requete_perso_bdd
+from fonctions.lol_modes import ARAM_MAP_MODES
 
 
 class BadgesMixin:
@@ -41,7 +42,7 @@ class BadgesMixin:
 
     async def calcul_badges(self, sauvegarder):
         """Calcule et sauvegarde les badges obtenus."""
-        if self.thisQ in ['ARAM', 'CLASH ARAM']:
+        if self.thisQ in ARAM_MAP_MODES:
             settings = lire_bdd_perso(
                 'SELECT index, score_aram as score from achievements_settings'
             )
@@ -86,7 +87,7 @@ class BadgesMixin:
                 'mvp': f"\n{type_comment[type]} **Meilleur joueur**"
             }
 
-            if self.thisQ not in ['ARAM', 'CLASH ARAM']:
+            if self.thisQ not in ARAM_MAP_MODES:
                 dict_insight['ready_to_rumble'] = (
                     f"\n{type_comment[type]} Proactif en early avec **{values[0]}** kills/assists avant 15 minutes"
                 )
@@ -185,10 +186,10 @@ class BadgesMixin:
     def _add_stat_badges(self, txt_sql, add_sql, settings):
         """Ajoute les badges basés sur les statistiques."""
         # Vision
-        if self.thisVisionAdvantage >= 60 and self.thisQ not in ['ARAM', 'CLASH ARAM']:
+        if self.thisVisionAdvantage >= 60 and self.thisQ not in ARAM_MAP_MODES:
             self.observations += f"\n:green_circle: :eye: **{self.thisVisionAdvantage}**% AV vision"
             txt_sql = add_sql(txt_sql, 'vision_avantage', [self.thisVisionAdvantage], self.last_match, self.id_compte)
-        elif self.thisVisionAdvantage <= -50 and self.thisQ not in ['ARAM', 'CLASH ARAM']:
+        elif self.thisVisionAdvantage <= -50 and self.thisQ not in ARAM_MAP_MODES:
             self.observations += f"\n:red_circle: :eye: **{self.thisVisionAdvantage}**% AV vision"
             txt_sql = add_sql(txt_sql, 'vision_avantage', [self.thisVisionAdvantage], self.last_match, self.id_compte)
 

@@ -8,6 +8,7 @@ import pandas as pd
 
 
 from fonctions.gestion_bdd import lire_bdd_perso, requete_perso_bdd
+from fonctions.lol_modes import ARAM_MAYHEM
 from fonctions.timer import timer
 
 # Import des mixins
@@ -178,7 +179,18 @@ class MatchLol(
             await self._extract_comparison_data()
             await self._extract_masteries()
             await self._load_items_data()
-            await self._load_rank_data_riot()
+            if self.thisQ == ARAM_MAYHEM:
+                # Aucun rang en Mayhem, y compris pour les dix participants.
+                # Les fournisseurs externes remplaceraient ces valeurs par la soloQ.
+                self.moba_ok = False
+                self.dict_serie = {}
+                self.liste_tier = [None] * self.nb_joueur
+                self.liste_rank = [None] * self.nb_joueur
+                self.liste_lp = [None] * self.nb_joueur
+                self.avgtier_ally = self.avgrank_ally = None
+                self.avgtier_enemy = self.avgrank_enemy = None
+            else:
+                await self._load_rank_data_riot()
 
             
             # 4. Modes spéciaux

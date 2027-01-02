@@ -6,12 +6,13 @@ from functools import wraps
 from typing import Any
 
 from fonctions.gestion_bdd import requete_perso_bdd
+from fonctions.lol_modes import ARAM_MODES
 from .riot_api import get_match_timeline
 from .teamfight_time import timestamp_ms_to_mmss_decimal
 
 
 TEAMFIGHT_TABLE = "match_teamfight_damage"
-TEAMFIGHT_MODES = {"RANKED", "FLEX", "SWIFTPLAY", "ARAM"}
+TEAMFIGHT_MODES = {"RANKED", "FLEX", "SWIFTPLAY", *ARAM_MODES}
 
 
 def _get_analyzed_puuid(match: Any) -> str:

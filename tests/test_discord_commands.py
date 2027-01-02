@@ -158,3 +158,44 @@ def test_scoring_group(load):
     cls = load("cogs.lol_scoring").LolScore
     names = {cmd.resolved_name for cmd in vars(cls).values() if isinstance(cmd, interactions.SlashCommand)}
     assert names == {"scoring explain", "scoring history", "scoring baremes"}
+
+
+def test_aram_mayhem_records_are_filtered_before_aggregation(load):
+    load("fonctions.match.records_display")
+    cog = load("cogs.recordslol")
+    records = object.__new__(cog.Recordslol)
+    records.__init__(None)
+    for name in ("records_list_general", "records_list_personnel", "records_count", "palmares", "date_record"):
+        options = getattr(cog.Recordslol, name).options
+        mode = next(option for option in options if str(option.name) == "mode")
+        assert {"ARAM", "ARAM MAYHEM"} <= {choice.value for choice in mode.choices}
+
+    stats = records.get_liste_records("ARAM MAYHEM", inclure_agreges=True)
+    assert "snowball" in stats and "tf_teamfights" in stats and "avg_vision" not in stats
+    cog.get_stat_null_rules = lambda: {}
+    rows = [dict(mode=mode, time=duration, kills=kills, match_id=str(i), season=17,
+                 id_participant=0, riot_id="player", champion="Lux")
+            for i, (mode, duration, kills) in enumerate(
+                [("ARAM", 12, 99), ("ARAM MAYHEM", 9, 70)] + [("ARAM MAYHEM", 10, 5)] * 15
+            )]
+    cog.lire_bdd_perso.return_value = pd.DataFrame(rows).T
+    mayhem = asyncio.run(cog.load_data(None, "global", 17, "ARAM MAYHEM", records.time_mini))
+    classic = asyncio.run(cog.load_data(None, "global", 17, "ARAM", records.time_mini))
+    assert mayhem["kills"].max() == 5 and mayhem["avg_kills"].dropna().tolist() == [5]
+    assert classic["kills"].tolist() == [99]
+
+
+def test_mayhem_profile_has_no_ladder_or_lane(load, ctx):
+    load("fonctions.match.lane_domination")
+    cog = load("cogs.lol_profile")
+    cog.resolve_season = AsyncMock(return_value=17)
+    profile = object.__new__(cog.LolProfile)
+    profile._resolve_account = Mock(return_value=("player", "EUW"))
+    profile._core_stats = Mock(return_value={"games": 1, "wins": 1})
+    profile._champions = profile._scoring_stats = profile._teamfight_stats = Mock(return_value=pd.DataFrame())
+    profile._elo_stats = profile._role_stats = profile._lane_stats = Mock(side_effect=AssertionError)
+    asyncio.run(profile.lol_profile.callback(profile, ctx, "player", mode="ARAM MAYHEM"))
+    profile._core_stats.assert_called_once_with("player", "EUW", "ARAM MAYHEM", 17)
+    embed = ctx.send.await_args.kwargs["embeds"]
+    assert "ARAM MAYHEM" in embed.description and "UNKNOWN" not in embed.description
+    assert not any("Elo" in field.name for field in embed.fields)

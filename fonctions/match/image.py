@@ -7,6 +7,7 @@ from io import BytesIO
 from PIL import Image, ImageDraw
 
 from fonctions.gestion_bdd import lire_bdd, get_data_bdd, lire_bdd_perso, requete_perso_bdd
+from fonctions.lol_modes import ARAM_MAP_MODES, ARAM_MAYHEM, ARAM_MODES, RECORD_MINUTES
 from utils.lol import elo_lp, dict_points
 from utils.emoji import emote_rank_discord
 import pandas as pd
@@ -144,26 +145,31 @@ class ImageGenerationMixin:
                f"Niveau {self.level_summoner}", font=font_little, fill=fill)
 
 
-        try:
-            if not self.thisQ in ['ARAM', 'CLASH ARAM']:
-                data_last_season = get_data_bdd(f'''SELECT index, tier, rank from suivi_s{self.last_season} where index = {self.id_compte} ''')
-                data_last_season = data_last_season.mappings().all()[0]
-                self.tier_last_season = data_last_season['tier']
-                self.rank_last_season = data_last_season['rank']
-            else:
-                data_last_season = get_data_bdd(f'''SELECT index, rank from ranked_aram_s{self.season-1} where index = {self.id_compte} ''')
-                self.tier_last_season = data_last_season.mappings().all()[0]['rank']
+        is_mayhem = self.thisQ == ARAM_MAYHEM
+        is_aram_map = self.thisQ in ARAM_MAP_MODES
+        if not is_mayhem:
+            try:
+                if not is_aram_map:
+                    data_last_season = get_data_bdd(f'''SELECT index, tier, rank from suivi_s{self.last_season} where index = {self.id_compte} ''')
+                    data_last_season = data_last_season.mappings().all()[0]
+                    self.tier_last_season = data_last_season['tier']
+                    self.rank_last_season = data_last_season['rank']
+                else:
+                    data_last_season = get_data_bdd(f'''SELECT index, rank from ranked_aram_s{self.season-1} where index = {self.id_compte} ''')
+                    self.tier_last_season = data_last_season.mappings().all()[0]['rank']
 
-            img_tier_last_season = await get_image("tier", self.tier_last_season, self.session, 100, 100)
+                img_tier_last_season = await get_image("tier", self.tier_last_season, self.session, 100, 100)
 
-            im.paste(img_tier_last_season,(x_name+1250, y_name-50), img_tier_last_season.convert('RGBA'))
-            if not self.thisQ in ['ARAM', 'CLASH ARAM']:
-                d.text((x_name+1350, y_name-30), f'{self.rank_last_season}', font=font, fill=fill)   
+                im.paste(img_tier_last_season,(x_name+1250, y_name-50), img_tier_last_season.convert('RGBA'))
+                if not is_aram_map:
+                    d.text((x_name+1350, y_name-30), f'{self.rank_last_season}', font=font, fill=fill)
 
-        except Exception:
-            pass  
+            except Exception:
+                pass
 
-        if not self.thisQ in ["ARAM", 'CLASH ARAM']:  # si ce n'est pas le mode aram, on prend la soloq normal
+        if is_mayhem:
+            d.text((x_rank, y-60), "ARAM Mayhem", font=font, fill=fill)
+        elif not is_aram_map:
             if self.thisTier != ' ':  # on vérifie que le joueur a des stats en soloq, sinon il n'y a rien à afficher
 
                 requete_perso_bdd('''UPDATE matchs SET ecart_lp = :ecart_lp WHERE match_id = :match_id AND joueur = :id_compte''', {'ecart_lp': difLP,
@@ -363,7 +369,7 @@ class ImageGenerationMixin:
             elif i == 7:
                 draw_red_line(i)
 
-            if not self.thisQ  in ["ARAM", "CLASH ARAM"] and i == dict_position[self.thisPosition]:
+            if not is_aram_map and i == dict_position[self.thisPosition]:
                 draw_light_blue_line(i)
 
         draw_text_line()
@@ -391,7 +397,8 @@ class ImageGenerationMixin:
                                 box=(x_ban, y_ban))          
 
         # match
-        d.text((10, 20 + 190), self.thisQ, font=font, fill=fill)
+        if not is_mayhem:  # Mayhem figure déjà dans l'en-tête, à la place du rang.
+            d.text((10, 20 + 190), self.thisQ, font=font, fill=fill)
 
         money = await get_image('gold', 'dragon', self.session, 60, 60)
 
@@ -405,7 +412,7 @@ class ImageGenerationMixin:
 
         ## AVG rank
         
-        if self.moba_ok:
+        if self.moba_ok and not is_mayhem:
             try:
                 self.img_ally_avg = await get_image('tier', self.avgtier_ally.upper(), self.session, 100, 100)
 
@@ -451,7 +458,7 @@ class ImageGenerationMixin:
             d.text((x_dmg_taken+10, y), 'TANK', font=font, fill=color)
             d.text((x_score-20, y), 'MVP', font=font, fill=color)
 
-            if not self.thisQ in ["ARAM", "CLASH ARAM"]:
+            if not is_aram_map:
                 d.text((x_vision, y), 'VS', font=font, fill=color)
 
         # participants
@@ -528,7 +535,9 @@ class ImageGenerationMixin:
             # rank
            
 
-            if self.moba_ok:
+            if is_mayhem:
+                rank_joueur = ''
+            elif self.moba_ok:
                 try:
                     rank_joueur = self.liste_tier[i]
                     tier_joueur = self.liste_rank[i]
@@ -575,7 +584,7 @@ class ImageGenerationMixin:
                                        'joueur' : self.id_compte})
                 
 
-            if self.thisQ == 'ARAM':
+            if self.thisQ in ARAM_MODES:
                 d.text((x_score+20, initial_y),
                         str(scoring),
                         font=font,
@@ -656,7 +665,7 @@ class ImageGenerationMixin:
                 d.text((x_cs + 10, initial_y), str(
                     self.thisMinionListe[i] + self.thisJungleMonsterKilledListe[i]), font=font, fill=fill_color, couleur_fill=fill)
 
-            if not self.thisQ in ["ARAM", "CLASH ARAM"]:
+            if not is_aram_map:
 
                 fill_color = range_value(i, self.thisVisionListe, value_meilleur=meilleur_joueur, value_pire=pire_joueur, couleur_fill=fill)
 
@@ -687,7 +696,7 @@ class ImageGenerationMixin:
                 im.alpha_composite(logos[i], (logo_x - 32, initial_y + 32 - logos[i].height // 2))
 
             initial_y += 200 if i == 4 else 100
-        if not self.thisQ in ["ARAM", "CLASH ARAM"]:
+        if not is_aram_map:
             y_ecart = 220 + 190
             for ecart in [self.ecart_top_gold, self.ecart_jgl_gold, self.ecart_mid_gold, self.ecart_adc_gold, self.ecart_supp_gold]:
                 if ecart > 0:
@@ -701,7 +710,7 @@ class ImageGenerationMixin:
 
 
 
-        if not self.thisQ in ["ARAM", "CLASH ARAM"]:
+        if not is_aram_map:
 
 
             tower = await get_image('monsters', 'tower', self.session, resize_y=100)
@@ -766,12 +775,8 @@ class ImageGenerationMixin:
         
 
         # Stat du jour
-        if self.thisQ in ['ARAM', 'CLASH ARAM']:
-            suivi_24h = lire_bdd(f'ranked_aram_S{self.season}', 'dict')
-        else:
+        if not is_aram_map and self.thisQ != 'FLEX':
             suivi_24h = lire_bdd(f'suivi_S{self.season}', 'dict')
-
-        if self.thisQ not in ['ARAM', 'CLASH ARAM', 'FLEX']:
 
             difwin = int(self.thisVictory) - \
                         int(suivi_24h[self.id_compte]["wins_jour"])
@@ -795,6 +800,7 @@ class ImageGenerationMixin:
 
 
         elif self.thisQ in ['ARAM', 'CLASH ARAM'] and activation:
+            suivi_24h = lire_bdd(f'ranked_aram_S{self.season}', 'dict')
 
             difwin = wins - \
                         int(suivi_24h[self.id_compte]["wins_jour"])
@@ -815,7 +821,7 @@ class ImageGenerationMixin:
                 
 
 
-        time = 10 if self.thisQ == 'ARAM' else 15
+        time = RECORD_MINUTES.get(self.thisQ, 15)
 
         if self.thisQ == 'RANKED': # Le nouveau modèle
 

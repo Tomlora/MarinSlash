@@ -8,6 +8,7 @@ from fonctions.match.riot_api import get_version
 from utils.emoji import emote_champ_discord, emote_rank_discord
 from fonctions.match.timeline import fix_temps
 from fonctions.autocomplete import autocomplete_riotid
+from fonctions.lol_modes import ARAM_MAYHEM
 from fonctions.recap_filters import GAME_COUNTS, normalize_champion, recap_query
 from interactions.ext.paginators import Paginator
 import ast
@@ -68,6 +69,7 @@ class LoLRecap(Extension):
                                SlashCommandChoice(name='Normal', value='NORMAL'),
                                SlashCommandChoice(name='Ranked', value='RANKED'),
                                SlashCommandChoice(name='Aram', value='ARAM'),
+                               SlashCommandChoice(name='ARAM Mayhem', value=ARAM_MAYHEM),
                                SlashCommandChoice(name='Swiftplay', value='SWIFTPLAY')]
                        ),
                        SlashCommandOption(
@@ -148,7 +150,9 @@ class LoLRecap(Extension):
 
             # Total
             total_kda = f'**{df["kills"].sum()}**/**{df["deaths"].sum()}**/**{df["assists"].sum()}**  | Moyenne : **{df["kills"].mean():.2f}**/**{df["deaths"].mean():.2f}**/**{df["assists"].mean():.1f}** (**{df["kda"].mean():.2f}**) | KP : **{df["kp"].mean():.2f}**% '
-            total_lp = f'**{df["ecart_lp"].sum()}**'
+            # Un historique mixte ne doit jamais attribuer de LP aux parties Mayhem.
+            mayhem = df['mode'] == ARAM_MAYHEM
+            df.loc[mayhem, 'ecart_lp'] = 0
 
             gold_moyen = f'**{df["ecart_gold"].mean():.0f}**'
             gold_moyen_v = f'**{df[df["victoire"] == "Victoire"]["ecart_gold"].mean():.0f}**'
@@ -175,7 +179,9 @@ class LoLRecap(Extension):
             nb_defaite_total = df['victoire'].value_counts().get('Défaite', 0)
 
 
-            total_victoire = f'Victoire : **{nb_victoire_total}** | Défaite : **{nb_defaite_total}** ({nb_victoire_total/(nb_victoire_total+nb_defaite_total)*100:.2f}%) | LP {total_lp}' 
+            total_victoire = f'Victoire : **{nb_victoire_total}** | Défaite : **{nb_defaite_total}** ({nb_victoire_total/(nb_victoire_total+nb_defaite_total)*100:.2f}%)'
+            if not mayhem.all():
+                total_victoire += f' | LP **{df["ecart_lp"].sum()}**'
 
             # Victoire (model)
             nb_victoire_total_model = df['victory_predicted'].value_counts().get(
@@ -245,22 +251,21 @@ class LoLRecap(Extension):
             # On affiche les résultats des matchs
             
             for index, match in df.iterrows():
-                rank_img = emote_rank_discord[match["tier"]]
                 champ_img = emote_champ_discord.get(match["champion"].capitalize(), 'inconnu')
                 url_game = f'https://www.leagueofgraphs.com/fr/match/euw/{str(match["match_id"])[5:]}#participant{int(match["id_participant"])+1}'
                 kda = f'**{match["kills"]}**/**{match["deaths"]}**/**{match["assists"]}** ({match["kp"]}%)'
                 mode = match['mode']
 
-                if mode in ['NORMAL', 'S']:
-                    if match['proba_win'] == -1:
-                        txt += f'[{match["datetime"]}]({url_game}) {champ_img} [{mode}] | {emote_status_match[match["victoire"]]} | MVP **{match["mvp"]}** | {kda} | **{match["ecart_lp"]}** | G : {match["ecart_gold"]} \n'
-                    else:
-                        txt += f'[{match["datetime"]}]({url_game}) {champ_img} [{mode}] | {emote_status_match[match["victoire"]]} | MVP **{match["mvp"]}** | {kda} | **{match["ecart_lp"]}** | G : {match["ecart_gold"]} | P : {match["proba_win"]}% \n'
-                else:
-                    if match['proba_win'] == -1:
-                        txt += f'[{match["datetime"]}]({url_game}) {champ_img} [{mode}] | {rank_img} {match["rank"]}] | {emote_status_match[match["victoire"]]} | MVP **{match["mvp"]}** | {kda} | **{match["ecart_lp"]}** | G : {match["ecart_gold"]} \n'
-                    else:
-                        txt += f'[{match["datetime"]}]({url_game}) {champ_img} [{mode}] | {rank_img} {match["rank"]}] | {emote_status_match[match["victoire"]]} | MVP **{match["mvp"]}** | {kda} | **{match["ecart_lp"]}** | G : {match["ecart_gold"]} | P : {match["proba_win"]}% \n'
+                rank_text = ""
+                if mode not in ['NORMAL', 'S', ARAM_MAYHEM]:
+                    rank_text = f'{emote_rank_discord.get(match["tier"], "")} {match["rank"]} | '
+                lp_text = "" if mode == ARAM_MAYHEM else f' **{match["ecart_lp"]}** |'
+                prediction = "" if match['proba_win'] == -1 else f' | P : {match["proba_win"]}%'
+                txt += (
+                    f'[{match["datetime"]}]({url_game}) {champ_img} [{mode}] | '
+                    f'{rank_text}{emote_status_match[match["victoire"]]} | MVP **{match["mvp"]}** | '
+                    f'{kda} |{lp_text} G : {match["ecart_gold"]}{prediction} \n'
+                )
 
             fields.append((f'Historique ({len(df)} parties)', txt))
             embeds = recap_pages(title, color, description, fields)

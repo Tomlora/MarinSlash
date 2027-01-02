@@ -14,6 +14,7 @@ import pandas as pd
 import aiohttp
 
 from fonctions.gestion_bdd import lire_bdd_perso, requete_perso_bdd
+from fonctions.lol_modes import ARAM_MAP_MODES
 from .scoring_inputs import game_minutes
 from .riot_api import get_champion_masteries
 from .masteries import get_masteries_old, get_stat_champion_by_player
@@ -238,7 +239,7 @@ class MatchLolTeamData:
 
     async def _extract_comparison_data(self):
         """Extrait les comparaisons entre lanes."""
-        if self.thisQ in ["ARAM", "CLASH ARAM", "ARENA 2v2"]:
+        if self.thisQ in ARAM_MAP_MODES or self.thisQ == "ARENA 2v2":
             self.ecart_top_gold = self.ecart_top_cs = 0
             self.ecart_jgl_gold = self.ecart_jgl_cs = 0
             self.ecart_mid_gold = self.ecart_mid_cs = 0

@@ -8,6 +8,7 @@ import pandas as pd
 import numpy as np
 import aiohttp
 from fonctions.gestion_bdd import lire_bdd_perso
+from fonctions.lol_modes import ARAM_MAP_MODES, ARAM_MAYHEM
 from utils.lol import dict_id_q
 from utils.params import api_key_lol
 from .riot_api import (
@@ -738,8 +739,11 @@ class MatchLolBase:
             
         self.url_game = leagueofgraphs_url(self.last_match, self.thisId)
     
-        self.thisStats = await get_data_rank(self.session, self.puuid)
-        self._profil_ranked()
+        if self.thisQ == ARAM_MAYHEM:
+            self.thisRank = self.thisTier = self.thisLP = None
+        else:
+            self.thisStats = await get_data_rank(self.session, self.puuid)
+            self._profil_ranked()
 
         # Stats optionnelles avec gestion d'erreur
         self._extract_optional_stats()
@@ -822,7 +826,7 @@ class MatchLolBase:
             self.thisWinBool = False
 
         # Snowball ARAM
-        if self.thisQ in ['ARAM', 'CLASH ARAM']:
+        if self.thisQ in ARAM_MAP_MODES:
             try:
                 self.snowball = self.match_detail_challenges['snowballsHit']
             except Exception:
